@@ -1,0 +1,12 @@
+{
+  "name": "@pait/cursor-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@cursor/sdk": "^1.0.6"
+  }
+}

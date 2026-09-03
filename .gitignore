@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.DS_Store
+*.log
+.env
+.env.*
+data/**
+!data/.gitkeep
+.tools/
+playwright-report/
+test-results/
+apps/web/dist/
+*.local

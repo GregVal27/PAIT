@@ -1,0 +1,23 @@
+{
+  "name": "pait",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Personal AI Team — local named teammates on Cursor tokens with a persistent browser",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w @pait/orchestrator\" \"npm run dev -w @pait/web\"",
+    "dev:server": "npm run dev -w @pait/orchestrator",
+    "dev:web": "npm run dev -w @pait/web",
+    "install:browser": "npm run install:browser -w @pait/computer"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  }
+}

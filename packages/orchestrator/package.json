@@ -1,0 +1,26 @@
+{
+  "name": "@pait/orchestrator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "node --experimental-sqlite --import tsx src/server.ts",
+    "start": "node --experimental-sqlite --import tsx src/server.ts"
+  },
+  "dependencies": {
+    "@pait/approvals": "*",
+    "@pait/computer": "*",
+    "@pait/cursor-bridge": "*",
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3"
+  }
+}

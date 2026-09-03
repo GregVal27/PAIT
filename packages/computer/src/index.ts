@@ -1,0 +1,603 @@
+import { chromium, type BrowserContext, type Page } from "playwright";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+
+export type SnapshotElement = {
+  ref: number;
+  role: string;
+  name: string;
+  tag: string;
+  href?: string;
+  inputType?: string;
+};
+
+export type PageSnapshot = {
+  url: string;
+  title: string;
+  elements: SnapshotElement[];
+};
+
+export type ComputerStatus = {
+  running: boolean;
+  takeover: boolean;
+  botId?: string;
+  takeoverBotId?: string;
+  takeoverReason?: string;
+  activeBotId?: string;
+  headed?: boolean;
+  url?: string;
+  title?: string;
+  viewport?: { width: number; height: number };
+};
+
+type StoredEl = SnapshotElement;
+
+type Session = {
+  botId: string;
+  context: BrowserContext;
+  page: Page;
+  headed: boolean;
+};
+
+const RISK =
+  /\b(send|submit|publish|delete|buy|pay|purchase|confirm|transfer|share|post|tweet|invite|remove|destroy|deploy|отправить|опубликовать|удалить|купить|оплатить|подтвердить)\b/i;
+
+const VIEWPORT = { width: 1280, height: 800 };
+
+const SNAPSHOT_SCRIPT = `(() => {
+  const roleOf = (el) => {
+    const role = el.getAttribute("role");
+    if (role) return role;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "a") return "link";
+    if (tag === "button") return "button";
+    if (tag === "input" || tag === "textarea") return "textbox";
+    if (tag === "select") return "combobox";
+    return tag;
+  };
+  const nodes = [...document.querySelectorAll(
+    'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]'
+  )];
+  const items = [];
+  for (const el of nodes) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) continue;
+    if (rect.bottom < 0 || rect.top > window.innerHeight) continue;
+    const name = (el.getAttribute("aria-label") || el.placeholder || (el.textContent || "") || el.value || "")
+      .replace(/\\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+    items.push({
+      role: roleOf(el),
+      name,
+      tag: el.tagName.toLowerCase(),
+      href: el.href || undefined,
+      inputType: el.type || undefined,
+    });
+    if (items.length >= 80) break;
+  }
+  return { url: location.href, title: document.title, items };
+})()`;
+
+const SELECTION_SCRIPT = `(() => {
+  const el = document.activeElement;
+  if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA")) {
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end > start) return el.value.slice(start, end);
+  }
+  return window.getSelection()?.toString() ?? "";
+})()`;
+
+export class PersistentComputer {
+  private sessions = new Map<string, Session>();
+  private launching = new Map<string, Promise<Session>>();
+  private snapshots = new Map<string, Map<number, StoredEl>>();
+  private locks = new Map<string, Promise<void>>();
+  private takeover = new Map<string, { reason: string; resolve: () => void }>();
+  private lastActiveBotId: string | undefined;
+
+  constructor(
+    private readonly userDataDir: string,
+    private readonly screenshotDir: string,
+    private readonly hooks?: {
+      beforeLaunch?: (botId: string) => void | Promise<void>;
+      afterClose?: (botId: string) => void | Promise<void>;
+    },
+  ) {}
+
+  private headed = new Set<string>();
+
+  async attach(botId: string, opts?: { headed?: boolean }): Promise<ComputerStatus> {
+    if (opts?.headed) this.headed.add(botId);
+    await this.sessionFor(botId);
+    this.lastActiveBotId = botId;
+    return this.liveStatus(botId);
+  }
+
+  async ensureHeaded(botId: string): Promise<void> {
+    this.headed.add(botId);
+    const existing = this.sessions.get(botId);
+    if (existing && !existing.headed && !existing.page.isClosed()) {
+      await existing.context.close().catch(() => undefined);
+      this.sessions.delete(botId);
+    }
+    await this.sessionFor(botId);
+  }
+
+  beginUserControl(botId: string, reason: string): void {
+    if (this.takeover.has(botId)) return;
+    this.takeover.set(botId, { reason, resolve: () => undefined });
+  }
+
+  runningBotIds(): string[] {
+    return [...this.sessions.keys()].filter((id) => {
+      const session = this.sessions.get(id);
+      return Boolean(session && !session.page.isClosed());
+    });
+  }
+
+  status(botId?: string): ComputerStatus {
+    const id = botId ?? this.lastActiveBotId;
+    const takeover = id ? this.takeover.get(id) : undefined;
+    const session = id ? this.sessions.get(id) : undefined;
+    return {
+      running: Boolean(session && !session.page.isClosed()),
+      takeover: Boolean(takeover),
+      botId: id,
+      takeoverBotId: takeover ? id : undefined,
+      takeoverReason: takeover?.reason,
+      activeBotId: this.lastActiveBotId,
+      headed: id ? this.headed.has(id) : false,
+      viewport: VIEWPORT,
+    };
+  }
+
+  async liveStatus(botId?: string): Promise<ComputerStatus> {
+    const base = this.status(botId);
+    const id = botId ?? this.lastActiveBotId;
+    if (!id) return base;
+    const session = this.sessions.get(id);
+    if (!session) return base;
+    try {
+      return {
+        ...base,
+        url: session.page.url(),
+        title: await session.page.title(),
+        viewport: session.page.viewportSize() ?? VIEWPORT,
+      };
+    } catch {
+      return base;
+    }
+  }
+
+  isTakeover(botId: string): boolean {
+    return this.takeover.has(botId);
+  }
+
+  async requestTakeover(botId: string, reason: string, url?: string, headed = false): Promise<void> {
+    if (headed) await this.ensureHeaded(botId);
+    const session = await this.sessionFor(botId);
+    if (url) {
+      await session.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 }).catch(() => undefined);
+    }
+    if (this.takeover.has(botId)) {
+      await this.waitTakeover(botId);
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.takeover.set(botId, { reason, resolve });
+    });
+  }
+
+  resume(botId?: string): boolean {
+    const id = botId ?? this.lastActiveBotId;
+    if (!id) return false;
+    const entry = this.takeover.get(id);
+    if (!entry) return false;
+    this.takeover.delete(id);
+    entry.resolve();
+    return true;
+  }
+
+  async screenshot(botId?: string, quality = 55): Promise<Buffer | undefined> {
+    const id = botId ?? this.lastActiveBotId;
+    if (!id) return undefined;
+    const session = this.sessions.get(id);
+    if (!session) return undefined;
+    try {
+      return await session.page.screenshot({ type: "jpeg", quality, fullPage: false });
+    } catch {
+      return undefined;
+    }
+  }
+
+  async clickAt(botId: string, nx: number, ny: number, button: "left" | "right" | "middle" = "left"): Promise<void> {
+    const { page, x, y } = await this.point(botId, nx, ny);
+    await page.mouse.click(x, y, { button });
+  }
+
+  async dblclickAt(botId: string, nx: number, ny: number): Promise<void> {
+    const { page, x, y } = await this.point(botId, nx, ny);
+    await page.mouse.dblclick(x, y);
+  }
+
+  async mouseDown(botId: string, nx: number, ny: number, button: "left" | "right" | "middle" = "left"): Promise<void> {
+    const { page, x, y } = await this.point(botId, nx, ny);
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button });
+  }
+
+  async mouseMove(botId: string, nx: number, ny: number): Promise<void> {
+    const { page, x, y } = await this.point(botId, nx, ny);
+    await page.mouse.move(x, y);
+  }
+
+  async mouseUp(botId: string, nx: number, ny: number, button: "left" | "right" | "middle" = "left"): Promise<void> {
+    const { page, x, y } = await this.point(botId, nx, ny);
+    await page.mouse.move(x, y);
+    await page.mouse.up({ button });
+  }
+
+  async typeText(botId: string, text: string): Promise<void> {
+    const session = await this.sessionFor(botId);
+    await session.page.keyboard.type(text, { delay: 10 });
+  }
+
+  async press(botId: string, key: string): Promise<void> {
+    const session = await this.sessionFor(botId);
+    await session.page.keyboard.press(key);
+  }
+
+  async copySelection(botId: string): Promise<string> {
+    const session = await this.sessionFor(botId);
+    await session.page.keyboard.press("Control+c").catch(() => undefined);
+    const text = await session.page.evaluate(SELECTION_SCRIPT);
+    return typeof text === "string" ? text : "";
+  }
+
+  async pasteText(botId: string, text: string): Promise<void> {
+    const session = await this.sessionFor(botId);
+    if (!text) return;
+    await session.page.keyboard.insertText(text);
+  }
+
+  async scroll(botId: string, dy: number): Promise<void> {
+    const session = await this.sessionFor(botId);
+    await session.page.mouse.wheel(0, dy);
+  }
+
+  async goto(botId: string, url: string): Promise<ComputerStatus> {
+    const session = await this.sessionFor(botId);
+    const target = url.includes("://") ? url : `https://${url}`;
+    await session.page.goto(target, { waitUntil: "domcontentloaded", timeout: 30000 });
+    return this.liveStatus(botId);
+  }
+
+  async navigate(botId: string, url: string): Promise<string> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      await session.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+    });
+  }
+
+  async snapshot(botId: string): Promise<string> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+    });
+  }
+
+  async click(
+    botId: string,
+    target: string,
+    consequential = false,
+  ): Promise<{ needsApproval: boolean; summary: string; host: string; name: string; result?: string }> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      const page = session.page;
+      const el = await this.resolveTarget(botId, page, target);
+      const name = el.name || target;
+      const host = safeHost(page.url());
+      const needsApproval = consequential || RISK.test(name);
+      if (needsApproval) {
+        return { needsApproval: true, summary: `Click «${name}» on ${host}`, host, name };
+      }
+      await this.performClick(page, el);
+      return {
+        needsApproval: false,
+        summary: `Clicked «${name}»`,
+        host,
+        name,
+        result: this.formatSnapshot(botId, await this.captureSnapshot(botId, page)),
+      };
+    });
+  }
+
+  async confirmClick(botId: string, target: string): Promise<string> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      const el = await this.resolveTarget(botId, session.page, target);
+      await this.performClick(session.page, el);
+      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+    });
+  }
+
+  async type(
+    botId: string,
+    target: string,
+    text: string,
+    pressEnter = false,
+  ): Promise<{ needsApproval: boolean; summary: string; host: string; password: boolean; result?: string }> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      const page = session.page;
+      const el = await this.resolveTarget(botId, page, target);
+      const host = safeHost(page.url());
+      const password = el.inputType === "password";
+      const needsApproval = password || pressEnter;
+      if (needsApproval) {
+        return {
+          needsApproval: true,
+          summary: password
+            ? `Type into a password field on ${host} — use takeover instead`
+            : `Type and submit on ${host} into «${el.name || target}»`,
+          host,
+          password,
+        };
+      }
+      await this.performType(page, el, text, false);
+      return {
+        needsApproval: false,
+        summary: `Typed into «${el.name || target}»`,
+        host,
+        password: false,
+        result: this.formatSnapshot(botId, await this.captureSnapshot(botId, page)),
+      };
+    });
+  }
+
+  async confirmType(
+    botId: string,
+    target: string,
+    text: string,
+    pressEnter: boolean,
+  ): Promise<string> {
+    return this.withLock(botId, async () => {
+      this.assertNotTakeover(botId);
+      const session = await this.sessionFor(botId);
+      const el = await this.resolveTarget(botId, session.page, target);
+      if (el.inputType === "password") {
+        throw new Error(
+          "Password fields must be filled by the user via request_takeover, not by the agent.",
+        );
+      }
+      await this.performType(session.page, el, text, pressEnter);
+      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+    });
+  }
+
+  async wait(botId: string, seconds: number): Promise<string> {
+    const ms = Math.min(Math.max(seconds, 0.2), 15) * 1000;
+    await new Promise((r) => setTimeout(r, ms));
+    return this.snapshot(botId);
+  }
+
+  async closeBot(botId: string): Promise<void> {
+    const session = this.sessions.get(botId);
+    if (session) {
+      await session.context.close().catch(() => undefined);
+      this.sessions.delete(botId);
+    }
+    await this.hooks?.afterClose?.(botId);
+  }
+
+  async close(): Promise<void> {
+    for (const [, entry] of this.takeover) entry.resolve();
+    this.takeover.clear();
+    const ids = [...this.sessions.keys()];
+    for (const session of this.sessions.values()) {
+      await session.context.close().catch(() => undefined);
+    }
+    this.sessions.clear();
+    for (const id of ids) await this.hooks?.afterClose?.(id);
+  }
+
+  private async waitTakeover(botId: string): Promise<void> {
+    const entry = this.takeover.get(botId);
+    if (!entry) return;
+    await new Promise<void>((resolve) => {
+      const prev = entry.resolve;
+      entry.resolve = () => {
+        prev();
+        resolve();
+      };
+    });
+  }
+
+  private assertNotTakeover(botId: string): void {
+    if (this.takeover.has(botId)) {
+      throw new Error(
+        "Computer is in takeover mode. Wait until the user finishes in the browser modal and resumes.",
+      );
+    }
+  }
+
+  private async point(botId: string, nx: number, ny: number): Promise<{ page: Page; x: number; y: number }> {
+    const session = await this.sessionFor(botId);
+    const vp = session.page.viewportSize() ?? VIEWPORT;
+    return {
+      page: session.page,
+      x: clamp(nx, 0, 1) * vp.width,
+      y: clamp(ny, 0, 1) * vp.height,
+    };
+  }
+
+  private async sessionFor(botId: string): Promise<Session> {
+    this.lastActiveBotId = botId;
+    const existing = this.sessions.get(botId);
+    if (existing && !existing.page.isClosed()) return existing;
+    const pending = this.launching.get(botId);
+    if (pending) return pending;
+    const task = this.launchSession(botId);
+    this.launching.set(botId, task);
+    try {
+      const session = await task;
+      this.sessions.set(botId, session);
+      return session;
+    } finally {
+      this.launching.delete(botId);
+    }
+  }
+
+  private async launchSession(botId: string): Promise<Session> {
+    await this.hooks?.beforeLaunch?.(botId);
+    const dir = path.join(this.userDataDir, botId);
+    await mkdir(dir, { recursive: true });
+    const headed = this.headed.has(botId);
+    const context = await chromium.launchPersistentContext(dir, {
+      headless: !headed,
+      viewport: VIEWPORT,
+      ignoreHTTPSErrors: true,
+      args: ["--disable-blink-features=AutomationControlled"],
+    });
+    const page = context.pages()[0] ?? (await context.newPage());
+    const session: Session = { botId, context, page, headed };
+    context.on("close", () => this.sessions.delete(botId));
+    page.on("close", () => this.sessions.delete(botId));
+    return session;
+  }
+
+  private async withLock<T>(botId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(botId) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.locks.set(
+      botId,
+      prev.then(() => gate).catch(() => gate),
+    );
+    await prev.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private async captureSnapshot(botId: string, page: Page): Promise<PageSnapshot> {
+    const raw = (await page.evaluate(SNAPSHOT_SCRIPT)) as {
+      url: string;
+      title: string;
+      items: Array<{
+        role: string;
+        name: string;
+        tag: string;
+        href?: string;
+        inputType?: string;
+      }>;
+    };
+    const elements: SnapshotElement[] = raw.items.map((item, i) => ({
+      ref: i + 1,
+      ...item,
+    }));
+    const map = new Map<number, StoredEl>();
+    for (const el of elements) map.set(el.ref, el);
+    this.snapshots.set(botId, map);
+    return { url: raw.url, title: raw.title, elements };
+  }
+
+  private formatSnapshot(botId: string, snap: PageSnapshot): string {
+    const lines = [
+      `url: ${snap.url}`,
+      `title: ${snap.title}`,
+      "visible controls:",
+      ...snap.elements.map((el) => {
+        const extra = [el.href ? `href=${el.href}` : "", el.inputType ? `type=${el.inputType}` : ""]
+          .filter(Boolean)
+          .join(" ");
+        return `[${el.ref}] ${el.role} "${el.name}" ${extra}`.trim();
+      }),
+    ];
+    return lines.join("\n");
+  }
+
+  private async resolveTarget(
+    botId: string,
+    page: Page,
+    target: string,
+  ): Promise<StoredEl> {
+    const snap = this.snapshots.get(botId);
+    const asRef = target.match(/^#?(\d+)$/);
+    if (asRef && snap?.has(Number(asRef[1]))) {
+      return snap.get(Number(asRef[1]))!;
+    }
+    if (snap) {
+      const lowered = target.toLowerCase();
+      for (const el of snap.values()) {
+        if (el.name && el.name.toLowerCase().includes(lowered)) return el;
+      }
+    }
+    const fresh = await this.captureSnapshot(botId, page);
+    const lowered = target.toLowerCase();
+    const hit = fresh.elements.find(
+      (el) => el.name && el.name.toLowerCase().includes(lowered),
+    );
+    if (hit) return hit;
+    throw new Error(`Could not resolve target "${target}". Call browser_snapshot and use a [ref].`);
+  }
+
+  private async performClick(page: Page, el: StoredEl): Promise<void> {
+    const locator = locatorFor(page, el);
+    await locator.click({ timeout: 8000 });
+    await page.waitForTimeout(400);
+  }
+
+  private async performType(
+    page: Page,
+    el: StoredEl,
+    text: string,
+    pressEnter: boolean,
+  ): Promise<void> {
+    const locator = locatorFor(page, el);
+    await locator.click({ timeout: 8000 });
+    await locator.fill(text, { timeout: 8000 }).catch(async () => {
+      await page.keyboard.type(text, { delay: 20 });
+    });
+    if (pressEnter) await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+  }
+}
+
+function locatorFor(page: Page, el: StoredEl) {
+  if (el.name) {
+    const byRole = page.getByRole(
+      el.role as Parameters<Page["getByRole"]>[0],
+      { name: el.name },
+    );
+    return byRole.first();
+  }
+  if (el.tag === "input" && el.inputType) {
+    return page.locator(`input[type="${el.inputType}"]`).first();
+  }
+  return page.locator(el.tag).first();
+}
+
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
