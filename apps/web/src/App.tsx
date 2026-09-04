@@ -1,33 +1,64 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { api } from "./api";
 import { ComputerModal } from "./ComputerModal";
 import { Composer } from "./Composer";
 import { ToastHost, notify, useActionPulse } from "./feedback";
 import { LoginScreen } from "./LoginScreen";
+import { Markdown } from "./Markdown";
 import { MemoryPanel } from "./MemoryPanel";
 import { MessageThread } from "./MessageThread";
+import { BotEditorModal } from "./BotEditorModal";
 import { RoutinesPanel } from "./RoutinesPanel";
 import { RulesPanel } from "./RulesPanel";
+import { SettingsModal } from "./SettingsModal";
 import { SkillsPanel } from "./SkillsPanel";
 import { TasksPanel } from "./TasksPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
-import { DEFAULT_INSTRUCTIONS, ROLE_INFO, ROLE_LABEL, ROLE_TITLE, modelSupportsFast } from "./roles";
+import { ROLE_LABEL, modelSupportsFast } from "./roles";
+import { activityLabel } from "./status";
 import type {
   Approval,
   Bot,
   BotActivity,
-  BotRole,
   BusEvent,
   ChatMessage,
   ComposerDirectory,
   ComputerStatus,
+  Conversation,
   CursorStatus,
   Group,
-  McpServer,
   ModelInfo,
   PublicSettings,
   Selection,
 } from "./types";
+
+const LAYOUT_KEY = "pait-layout-v1";
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 480;
+const RAIL_MIN = 240;
+const RAIL_MAX = 560;
+const CHAT_MIN = 280;
+const SPLIT = 6;
+
+function clamp(n: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, n));
+}
+
+function loadLayout(): { sidebar: number; rail: number } {
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { sidebar?: number; rail?: number };
+      return {
+        sidebar: clamp(Number(parsed.sidebar) || 260, SIDEBAR_MIN, SIDEBAR_MAX),
+        rail: clamp(Number(parsed.rail) || 340, RAIL_MIN, RAIL_MAX),
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { sidebar: 260, rail: 340 };
+}
 
 export function App() {
   const [bots, setBots] = useState<Bot[]>([]);
@@ -45,7 +76,10 @@ export function App() {
   const [text, setText] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [editingBot, setEditingBot] = useState<Bot>();
   const [groupOpen, setGroupOpen] = useState(false);
+  const [chats, setChats] = useState<{ open?: Conversation; archived: Conversation[] }>({ archived: [] });
+  const [layout, setLayout] = useState(loadLayout);
   const [browserBotId, setBrowserBotId] = useState<string>();
   const [previewBotId, setPreviewBotId] = useState<string>();
   const [error, setError] = useState<string>();
@@ -66,6 +100,11 @@ export function App() {
   const endRef = useRef<HTMLDivElement>(null);
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+  const dragRef = useRef<{ kind: "sidebar" | "rail"; startX: number; start: number } | null>(null);
   const action = useActionPulse();
 
   const selectedBot = selection?.kind === "bot" ? bots.find((b) => b.id === selection.id) : undefined;
@@ -85,6 +124,27 @@ export function App() {
       sel.kind === "bot" ? await api.messages(sel.id) : await api.groupMessages(sel.id);
     setMessages(data.messages);
     setDelta("");
+  }
+
+  async function refreshChats(sel: Selection) {
+    const data = await api.conversations(sel.kind, sel.id);
+    setChats({ open: data.open, archived: data.archived });
+  }
+
+  async function switchChat(conversationId: string) {
+    if (!selection || conversationId === chats.open?.id) return;
+    await api.openChat(selection.kind, selection.id, conversationId);
+    await Promise.all([refreshChats(selection), refreshMessages(selection)]);
+  }
+
+  function startResize(kind: "sidebar" | "rail", e: ReactMouseEvent<HTMLButtonElement>) {
+    e.preventDefault();
+    dragRef.current = {
+      kind,
+      startX: e.clientX,
+      start: kind === "sidebar" ? layout.sidebar : layout.rail,
+    };
+    document.body.classList.add("col-resizing");
   }
 
   useEffect(() => {
@@ -138,6 +198,7 @@ export function App() {
   useEffect(() => {
     if (!selection) return;
     void refreshMessages(selection);
+    void refreshChats(selection);
   }, [selection?.kind, selection?.id]);
 
   useEffect(() => {
@@ -170,7 +231,9 @@ export function App() {
             : sel?.kind === "group"
               ? m.groupId === sel.id
               : false;
-        if (match) {
+        const openId = chatsRef.current.open?.id;
+        const sameChat = !m.conversationId || !openId || m.conversationId === openId;
+        if (match && sameChat) {
           setMessages((prev) => [...prev, { ...m, reactions: m.reactions ?? [], parentId: m.parentId ?? null }]);
           if (m.role === "assistant") setDelta("");
         }
@@ -210,7 +273,11 @@ export function App() {
       if (event.type === "tasks") setTaskTick((n) => n + 1);
       if (event.type === "conversations") {
         const sel = selectionRef.current;
-        if (sel) void refreshMessages(sel);
+        if (!sel) return;
+        if (event.botId && sel.kind === "bot" && event.botId !== sel.id) return;
+        if (event.groupId && sel.kind === "group" && event.groupId !== sel.id) return;
+        void refreshChats(sel);
+        void refreshMessages(sel);
       }
       if (event.type === "bots") setBots(event.bots);
       if (event.type === "groups") setGroups(event.groups);
@@ -242,6 +309,37 @@ export function App() {
   }, [messages, delta]);
 
   useEffect(() => {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  }, [layout]);
+
+  useEffect(() => {
+    function onMove(e: MouseEvent) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const total = document.querySelector(".app-body")?.clientWidth ?? window.innerWidth;
+      const { sidebar, rail } = layoutRef.current;
+      if (drag.kind === "sidebar") {
+        const max = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, total - rail - SPLIT * 2 - CHAT_MIN));
+        setLayout({ sidebar: clamp(drag.start + (e.clientX - drag.startX), SIDEBAR_MIN, max), rail });
+      } else {
+        const max = Math.min(RAIL_MAX, Math.max(RAIL_MIN, total - sidebar - SPLIT * 2 - CHAT_MIN));
+        setLayout({ sidebar, rail: clamp(drag.start - (e.clientX - drag.startX), RAIL_MIN, max) });
+      }
+    }
+    function onUp() {
+      if (!dragRef.current) return;
+      dragRef.current = null;
+      document.body.classList.remove("col-resizing");
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!computerBotId || browserBotId) return;
     void api.computerStatus(computerBotId).then(setComputer).catch(() => undefined);
   }, [computerBotId, browserBotId]);
@@ -271,7 +369,7 @@ export function App() {
       notify("err", "Не выбран бот");
       return;
     }
-    await action.run("resume", "Resume…", async () => {
+    await action.run("resume", "Возвращаю бота…", async () => {
       const r = await api.resume(computerBotId);
       if (r.status) setComputer(r.status);
       return r.ok
@@ -319,8 +417,7 @@ export function App() {
       ? { id: "takeover", botId: computer.takeoverBotId || computerBotId, summary: computer.takeoverReason }
       : undefined);
   const statusOf = (id?: string) => (id ? activity[id]?.status : undefined);
-  const statusLabel = (st?: BotActivity["status"]) =>
-    st === "thinking" ? "думает" : st === "clicking" ? "кликает" : st === "waiting" ? "ждёт вас" : "готов";
+  const statusLabel = (st?: string) => activityLabel(st);
 
   if (gate !== "ok") {
     if (gate === "load") return <div className="login-gate">PAIT…</div>;
@@ -353,7 +450,12 @@ export function App() {
             : `: takeover — ${computer?.takeoverReason || "вход / 2FA"}`}
         </button>
       )}
-      <div className="app-body">
+      <div
+        className="app-body"
+        style={{
+          gridTemplateColumns: `${layout.sidebar}px ${SPLIT}px minmax(0, 1fr) ${SPLIT}px ${layout.rail}px`,
+        }}
+      >
       <aside className="sidebar">
         <div className="brand">
           <div>
@@ -376,26 +478,45 @@ export function App() {
         <div className="section-label">Боты</div>
         <div className="bot-list">
           {bots.map((bot) => (
-            <button
+            <div
               key={bot.id}
               className={
-                selection?.kind === "bot" && bot.id === selection.id ? "bot active" : "bot"
+                selection?.kind === "bot" && bot.id === selection.id ? "bot-row active" : "bot-row"
               }
-              onClick={() => setSelection({ kind: "bot", id: bot.id })}
             >
-              <b>
-                {statusOf(bot.id) && statusOf(bot.id) !== "ready" && (
-                  <span className={`status-dot ${statusOf(bot.id) === "waiting" ? "warn" : "on"}`} />
-                )}
-                {running.includes(bot.id) && <span className="status-dot on" />}
-                {bot.name}
-              </b>
-              <small>
-                {bot.title}
-                {statusOf(bot.id) && statusOf(bot.id) !== "ready" ? ` · ${statusLabel(statusOf(bot.id))}` : ""}
-              </small>
-              <div className="role">{ROLE_LABEL[bot.role]}</div>
-            </button>
+              <button className="bot" onClick={() => setSelection({ kind: "bot", id: bot.id })}>
+                <b>
+                  {statusOf(bot.id) && statusOf(bot.id) !== "ready" && (
+                    <span
+                      className={`status-dot ${
+                        statusOf(bot.id) === "waiting_you" || statusOf(bot.id) === "waiting_ok"
+                          ? "warn"
+                          : "on"
+                      }`}
+                    />
+                  )}
+                  {running.includes(bot.id) && <span className="status-dot on" />}
+                  {bot.name}
+                </b>
+                <small>
+                  {bot.title}
+                  {statusOf(bot.id) && statusOf(bot.id) !== "ready" ? ` · ${statusLabel(statusOf(bot.id))}` : ""}
+                </small>
+                <div className="role">{ROLE_LABEL[bot.role]}</div>
+              </button>
+              <button
+                type="button"
+                className="bot-gear"
+                title="Настройки бота"
+                aria-label={`Настройки ${bot.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingBot(bot);
+                }}
+              >
+                ⚙
+              </button>
+            </div>
           ))}
         </div>
         <button className="ghost" onClick={() => setNewOpen(true)}>
@@ -425,6 +546,15 @@ export function App() {
           + Групповой чат
         </button>
       </aside>
+      <button
+        type="button"
+        className="split-handle"
+        aria-orientation="vertical"
+        aria-label="Ширина списка ботов"
+        title="Потяните, чтобы изменить ширину"
+        onMouseDown={(e) => startResize("sidebar", e)}
+        onDoubleClick={() => setLayout((prev) => ({ ...prev, sidebar: 260 }))}
+      />
 
       <main className="chat">
         {selectedBot || selectedGroup ? (
@@ -443,6 +573,28 @@ export function App() {
                 </p>
               </div>
               <div className="model-controls">
+                {(chats.open || chats.archived.length > 0) && (
+                  <label className="muted">
+                    Переписка{" "}
+                    <select
+                      value={chats.open?.id ?? ""}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        void action.run("openchat", "Открываю чат…", async () => {
+                          await switchChat(id);
+                          return "Чат открыт";
+                        });
+                      }}
+                    >
+                      {chats.open && <option value={chats.open.id}>{chats.open.title}</option>}
+                      {chats.archived.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {selectedBot && (
                   <>
                     <button
@@ -458,10 +610,12 @@ export function App() {
                     </button>
                     <button
                       className="ghost"
+                      title="Архивирует текущую переписку. Сообщения не удаляются — старые чаты в списке «Переписка»."
                       onClick={() =>
                         void action.run("newchat", "Новый чат…", async () => {
                           await api.newChat("bot", selectedBot.id);
-                          await refreshMessages({ kind: "bot", id: selectedBot.id });
+                          const sel = { kind: "bot" as const, id: selectedBot.id };
+                          await Promise.all([refreshChats(sel), refreshMessages(sel)]);
                           return "Новый чат";
                         })
                       }
@@ -486,10 +640,12 @@ export function App() {
                 {selectedGroup && (
                   <button
                     className="ghost"
+                    title="Архивирует текущую переписку. Сообщения не удаляются — старые чаты в списке «Переписка»."
                     onClick={() =>
                       void action.run("newchat", "Новый чат…", async () => {
                         await api.newChat("group", selectedGroup.id);
-                        await refreshMessages({ kind: "group", id: selectedGroup.id });
+                        const sel = { kind: "group" as const, id: selectedGroup.id };
+                        await Promise.all([refreshChats(sel), refreshMessages(sel)]);
                         return "Новый чат";
                       })
                     }
@@ -553,13 +709,17 @@ export function App() {
             {error && <div className="banner">{error}</div>}
             <div className="messages">
               <MessageThread
-                messages={messages.map((m) => ({ ...m, reactions: m.reactions ?? [], parentId: m.parentId ?? null }))}
+                messages={messages}
                 bots={bots}
                 showWho={Boolean(selectedGroup)}
                 onReply={setReplyTo}
                 onReact={(id, emoji) => void api.react(id, emoji)}
               />
-              {delta && <div className="bubble assistant">{delta}</div>}
+              {delta && (
+                <div className="bubble assistant">
+                  <Markdown text={delta} />
+                </div>
+              )}
               <div ref={endRef} />
             </div>
             <Composer
@@ -583,7 +743,15 @@ export function App() {
           </div>
         )}
       </main>
-
+      <button
+        type="button"
+        className="split-handle"
+        aria-orientation="vertical"
+        aria-label="Ширина правой панели"
+        title="Потяните, чтобы изменить ширину"
+        onMouseDown={(e) => startResize("rail", e)}
+        onDoubleClick={() => setLayout((prev) => ({ ...prev, rail: 340 }))}
+      />
       <aside className="rail">
         <div className="rail-tabs">
           <button className={railTab === "computer" ? "ok" : "ghost"} onClick={() => setRailTab("computer")}>
@@ -642,7 +810,7 @@ export function App() {
                   disabled={Boolean(action.busyId)}
                   onClick={() => void resumeBot()}
                 >
-                  {action.label("resume", "Resume", "Resume…")}
+                  {action.label("resume", "Продолжить", "Возвращаю…")}
                 </button>
               </div>
             </div>
@@ -698,14 +866,14 @@ export function App() {
                 })
               }
             >
-              {action.label("takeover", "Take control", "Takeover…")}
+              {action.label("takeover", "Взять управление", "Беру управление…")}
             </button>
             <button
               className={action.cls("resume", "ok")}
               disabled={Boolean(action.busyId)}
               onClick={() => void resumeBot()}
             >
-              {action.label("resume", "Resume", "Resume…")}
+              {action.label("resume", "Продолжить", "Возвращаю…")}
             </button>
           </div>
         </section>
@@ -862,15 +1030,23 @@ export function App() {
           onCursor={setCursor}
         />
       )}
-      {newOpen && (
-        <NewBotModal
+      {(newOpen || editingBot) && (
+        <BotEditorModal
+          bot={editingBot}
           models={models}
           defaultModel={settings?.defaultModel || "composer-2.5"}
-          onClose={() => setNewOpen(false)}
-          onCreated={(bot) => {
-            setBots((prev) => [...prev, bot]);
-            setSelection({ kind: "bot", id: bot.id });
+          onClose={() => {
             setNewOpen(false);
+            setEditingBot(undefined);
+          }}
+          onSaved={(bot) => {
+            setBots((prev) => {
+              const exists = prev.some((b) => b.id === bot.id);
+              return exists ? prev.map((b) => (b.id === bot.id ? bot : b)) : [...prev, bot];
+            });
+            if (!editingBot) setSelection({ kind: "bot", id: bot.id });
+            setNewOpen(false);
+            setEditingBot(undefined);
           }}
         />
       )}
@@ -917,398 +1093,6 @@ function AuditPanel() {
         </p>
       ))}
     </section>
-  );
-}
-
-function SettingsModal({
-  settings,
-  models,
-  cursor,
-  onClose,
-  onSave,
-  onCursor,
-}: {
-  settings: PublicSettings;
-  models: ModelInfo[];
-  cursor?: CursorStatus;
-  onClose: () => void;
-  onSave: (s: PublicSettings) => void;
-  onCursor: (c: CursorStatus) => void;
-}) {
-  const [apiKey, setApiKey] = useState("");
-  const [defaultModel, setDefaultModel] = useState(settings.defaultModel);
-  const [cloudRepoUrl, setCloudRepoUrl] = useState(settings.cloudRepoUrl);
-  const [cloudStartingRef, setCloudStartingRef] = useState(settings.cloudStartingRef);
-  const [autoCreatePR, setAutoCreatePR] = useState(settings.autoCreatePR);
-  const [useCursorMcp, setUseCursorMcp] = useState(settings.useCursorMcp !== false);
-  const [notifyTakeover, setNotifyTakeover] = useState(settings.notifyTakeover !== false);
-  const [listenLan, setListenLan] = useState(settings.listenLan !== false);
-  const [publicUrl, setPublicUrl] = useState(settings.publicUrl || "");
-  const [headedOnTakeover, setHeadedOnTakeover] = useState(settings.headedOnTakeover !== false);
-  const [watchBrowser, setWatchBrowser] = useState(settings.watchBrowser !== false);
-  const [dailyRunLimitUser, setDailyRunLimitUser] = useState(settings.dailyRunLimitUser ?? 40);
-  const [dailyRunLimitBot, setDailyRunLimitBot] = useState(settings.dailyRunLimitBot ?? 15);
-  const [telegramBotToken, setTelegramBotToken] = useState("");
-  const [telegramAllowFrom, setTelegramAllowFrom] = useState(settings.telegramAllowFrom || "");
-  const [notifyTelegramApprovals, setNotifyTelegramApprovals] = useState(
-    settings.notifyTelegramApprovals !== false,
-  );
-  const [quietHoursStart, setQuietHoursStart] = useState(settings.quietHoursStart || "23:00");
-  const [quietHoursEnd, setQuietHoursEnd] = useState(settings.quietHoursEnd || "07:00");
-  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
-  const [mcpHint, setMcpHint] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState("");
-  const [status, setStatus] = useState<CursorStatus | undefined>(cursor);
-
-  useEffect(() => {
-    void api.cursorStatus().then((s) => {
-      setStatus(s);
-      onCursor(s);
-    });
-    void api.mcp().then((m) => {
-      setMcpServers(m.servers);
-      setMcpHint(m.hint);
-    });
-  }, [onCursor]);
-
-  return (
-    <div className="modal-back" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Настройки Cursor</h2>
-        <div className={`conn-badge ${status?.connected ? "ok" : "bad"}`}>
-          <span className={`status-dot ${status?.connected ? "on" : ""}`} />
-          <div>
-            <b>{status?.connected ? "Подключение успешно" : "Нет подтверждённого подключения"}</b>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              {status?.connected
-                ? [status.email, status.name, status.keyName].filter(Boolean).join(" · ") ||
-                  "Cursor.me() ответил"
-                : status?.error ||
-                  (settings.hasApiKey
-                    ? "Ключ сохранён, но Cursor его не подтвердил"
-                    : "Войдите через Cursor или вставьте ключ")}
-            </p>
-          </div>
-        </div>
-        <p className="muted">
-          Ключ списывает токены вашего аккаунта Cursor. Модель выбирается на каждого бота.
-          {settings.hasApiKey ? ` Сейчас: ${settings.apiKeyPreview}` : " Ключ ещё не задан."}
-        </p>
-        <div className="field">
-          <label>CURSOR_API_KEY</label>
-          <input
-            type="password"
-            value={apiKey}
-            placeholder="cursor_…"
-            onChange={(e) => setApiKey(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label>Модель по умолчанию</label>
-          <select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
-            {(models.length ? models : [{ id: defaultModel, displayName: defaultModel }]).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label>Cloud Agent repo URL</label>
-          <input
-            value={cloudRepoUrl}
-            onChange={(e) => setCloudRepoUrl(e.target.value)}
-            placeholder="https://github.com/org/repo"
-          />
-        </div>
-        <div className="field">
-          <label>Starting ref</label>
-          <input value={cloudStartingRef} onChange={(e) => setCloudStartingRef(e.target.value)} />
-        </div>
-        <label className="muted">
-          <input
-            type="checkbox"
-            checked={autoCreatePR}
-            onChange={(e) => setAutoCreatePR(e.target.checked)}
-          />{" "}
-          autoCreatePR
-        </label>
-        <label className="muted">
-          <input
-            type="checkbox"
-            checked={useCursorMcp}
-            onChange={(e) => setUseCursorMcp(e.target.checked)}
-          />{" "}
-          MCP из Cursor (Gmail / Calendar / Notion после OAuth в IDE)
-        </label>
-        <label className="muted">
-          <input
-            type="checkbox"
-            checked={notifyTakeover}
-            onChange={(e) => setNotifyTakeover(e.target.checked)}
-          />{" "}
-          Уведомления Windows при takeover и approval
-        </label>
-        <label className="muted">
-          <input type="checkbox" checked={listenLan} onChange={(e) => setListenLan(e.target.checked)} />{" "}
-          Слушать LAN / Tailscale (0.0.0.0), не только 127.0.0.1. Нужен перезапуск оркестратора.
-        </label>
-        <div className="field">
-          <label>Публичный URL дашборда (для кнопки в Telegram)</label>
-          <input value={publicUrl} onChange={(e) => setPublicUrl(e.target.value)} placeholder="http://100.x.x.x:5173" />
-        </div>
-        <label className="muted">
-          <input
-            type="checkbox"
-            checked={headedOnTakeover}
-            onChange={(e) => setHeadedOnTakeover(e.target.checked)}
-          />{" "}
-          Настоящее окно Chromium на хосте при 2FA / takeover
-        </label>
-        <label className="muted">
-          <input type="checkbox" checked={watchBrowser} onChange={(e) => setWatchBrowser(e.target.checked)} />{" "}
-          Watch: обновлять кадр при каждом browser_*
-        </label>
-        <div className="field">
-          <label>Лимит прогонов / день (пользователь)</label>
-          <input
-            type="number"
-            min={0}
-            value={dailyRunLimitUser}
-            onChange={(e) => setDailyRunLimitUser(Number(e.target.value) || 0)}
-          />
-        </div>
-        <div className="field">
-          <label>Лимит прогонов / день (бот)</label>
-          <input
-            type="number"
-            min={0}
-            value={dailyRunLimitBot}
-            onChange={(e) => setDailyRunLimitBot(Number(e.target.value) || 0)}
-          />
-        </div>
-        <div className="field">
-          <label>Telegram bot token</label>
-          <input
-            type="password"
-            value={telegramBotToken}
-            placeholder={settings.hasTelegramToken ? "задан, вставьте чтобы заменить" : "123:AA…"}
-            onChange={(e) => setTelegramBotToken(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label>Telegram allowlist (user id через запятую)</label>
-          <input
-            value={telegramAllowFrom}
-            onChange={(e) => setTelegramAllowFrom(e.target.value)}
-            placeholder="123456789"
-          />
-        </div>
-        <label className="muted">
-          <input
-            type="checkbox"
-            checked={notifyTelegramApprovals}
-            onChange={(e) => setNotifyTelegramApprovals(e.target.checked)}
-          />{" "}
-          Approval в Telegram (без скринов почты)
-        </label>
-        <div className="field">
-          <label>Тихие часы</label>
-          <div className="row">
-            <input value={quietHoursStart} onChange={(e) => setQuietHoursStart(e.target.value)} />
-            <input value={quietHoursEnd} onChange={(e) => setQuietHoursEnd(e.target.value)} />
-          </div>
-        </div>
-        <div className="field">
-          <label>Коннекторы из ~/.cursor/mcp.json</label>
-          {mcpServers.length === 0 ? (
-            <p className="muted">Пока пусто. Подключите плагин в Cursor и перелогиньтесь там.</p>
-          ) : (
-            <ul className="mcp-list">
-              {mcpServers.map((s) => (
-                <li key={s.name}>
-                  <b>{s.name}</b>
-                  <span className="muted">
-                    {" "}
-                    {s.command || s.url || s.source}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {mcpHint && <p className="muted">{mcpHint}</p>}
-        </div>
-        {msg && <p className="muted">{msg}</p>}
-        <div className="row">
-          <button
-            className="ghost"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void api
-                .login()
-                .then((r) => {
-                  onSave(r.settings);
-                  if (r.cursor) {
-                    setStatus(r.cursor);
-                    onCursor(r.cursor);
-                  }
-                  setMsg(r.cursor?.connected ? "Вход выполнен, Cursor подтвердил ключ" : "Вход выполнен");
-                  notify("ok", r.cursor?.connected ? "Cursor подтвердил ключ" : "Вход выполнен");
-                })
-                .catch((err: Error) => {
-                  setMsg(err.message);
-                  notify("err", err.message);
-                })
-                .finally(() => setBusy(false));
-            }}
-          >
-            Sign in with Cursor
-          </button>
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void api
-                .saveSettings({
-                  apiKey: apiKey || undefined,
-                  defaultModel,
-                  cloudRepoUrl,
-                  cloudStartingRef,
-                  autoCreatePR,
-                  useCursorMcp,
-                  notifyTakeover,
-                  listenLan,
-                  publicUrl,
-                  headedOnTakeover,
-                  watchBrowser,
-                  dailyRunLimitUser,
-                  dailyRunLimitBot,
-                  telegramBotToken: telegramBotToken || undefined,
-                  telegramAllowFrom,
-                  notifyTelegramApprovals,
-                  quietHoursStart,
-                  quietHoursEnd,
-                })
-                .then(async (s) => {
-                  onSave(s);
-                  const next = await api.cursorStatus();
-                  setStatus(next);
-                  onCursor(next);
-                  notify("ok", "Настройки сохранены");
-                  onClose();
-                })
-                .catch((err: Error) => {
-                  setMsg(err.message);
-                  notify("err", err.message);
-                })
-                .finally(() => setBusy(false));
-            }}
-          >
-            Сохранить
-          </button>
-          <button className="ghost" onClick={onClose}>
-            Закрыть
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function NewBotModal({
-  models,
-  defaultModel,
-  onClose,
-  onCreated,
-}: {
-  models: ModelInfo[];
-  defaultModel: string;
-  onClose: () => void;
-  onCreated: (bot: Bot) => void;
-}) {
-  const [name, setName] = useState("");
-  const [title, setTitle] = useState(ROLE_TITLE.operator);
-  const [role, setRole] = useState<BotRole>("operator");
-  const [description, setDescription] = useState(DEFAULT_INSTRUCTIONS.operator);
-  const [modelId, setModelId] = useState(defaultModel);
-  const [fast, setFast] = useState(false);
-
-  return (
-    <div className="modal-back" onClick={onClose}>
-      <div className="modal wide" onClick={(e) => e.stopPropagation()}>
-        <h2>Новый бот</h2>
-        <div className="field">
-          <label>Имя</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Роль в команде</label>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Тип</label>
-          <select
-            value={role}
-            onChange={(e) => {
-              const next = e.target.value as BotRole;
-              setRole(next);
-              setTitle(ROLE_TITLE[next]);
-              setDescription(DEFAULT_INSTRUCTIONS[next]);
-            }}
-          >
-            <option value="coordinator">coordinator — координатор</option>
-            <option value="operator">operator — оператор</option>
-            <option value="researcher">researcher — исследователь</option>
-            <option value="coder">coder — кодер</option>
-            <option value="general">general — универсальный</option>
-          </select>
-          <p className="role-help">{ROLE_INFO[role]}</p>
-        </div>
-        <div className="field">
-          <label>Модель</label>
-          <select value={modelId} onChange={(e) => setModelId(e.target.value)}>
-            {(models.length ? models : [{ id: defaultModel, displayName: defaultModel }]).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-              </option>
-            ))}
-          </select>
-        </div>
-        {modelSupportsFast(models, modelId) && (
-          <label className="fast-toggle">
-            <input type="checkbox" checked={fast} onChange={(e) => setFast(e.target.checked)} />
-            Fast — быстрее и дешевле, слабее рассуждение. По умолчанию выключен: Cursor иначе сам
-            берёт fast.
-          </label>
-        )}
-        <div className="field">
-          <label>Standing instructions</label>
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} />
-        </div>
-        <div className="row">
-          <button
-            className="primary"
-            onClick={() => {
-              void api
-                .createBot({ name, title, role, description, modelId, fast })
-                .then((r) => {
-                  notify("ok", `Бот ${r.bot.name} создан`);
-                  onCreated(r.bot);
-                })
-                .catch((err: Error) => notify("err", err.message));
-            }}
-          >
-            Создать
-          </button>
-          <button className="ghost" onClick={onClose}>
-            Отмена
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

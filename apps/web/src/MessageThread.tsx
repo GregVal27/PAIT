@@ -17,14 +17,7 @@ function Bubble({
   onReply: (m: ChatMessage) => void;
   onReact: (id: string, emoji: string) => void;
 }) {
-  if (message.meta?.kind === "tool") {
-    return (
-      <div className="tool-card">
-        <b>{String(message.meta.name || "tool")}</b>
-        <span className="muted"> {message.content}</span>
-      </div>
-    );
-  }
+  if (message.meta?.kind === "tool") return null;
   return (
     <div className={`bubble ${message.role}`}>
       {showWho && message.role !== "user" && (

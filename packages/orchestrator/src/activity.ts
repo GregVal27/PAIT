@@ -1,7 +1,7 @@
 import { bus } from "./bus.ts";
-import type { BotActivity } from "./types.ts";
+import type { ActivityStatus, BotActivity } from "./types.ts";
 
-export type ActivityKind = BotActivity["status"];
+export type ActivityKind = ActivityStatus;
 
 type ActiveRun = {
   cancel: () => Promise<void>;
@@ -34,8 +34,12 @@ export function listActivity(): BotActivity[] {
 }
 
 export function setActivity(botId: string, next: ActivityKind, note?: string): void {
+  const prev = status.get(botId) ?? "ready";
+  const prevNote = detail.get(botId);
+  const nextNote = note?.trim() ? note.trim() : undefined;
+  if (prev === next && prevNote === nextNote) return;
   status.set(botId, next);
-  if (note) detail.set(botId, note);
+  if (nextNote) detail.set(botId, nextNote);
   else detail.delete(botId);
   emit(botId);
 }
@@ -65,11 +69,15 @@ export function isCancelled(botId: string, gen: number): boolean {
   return currentGeneration(botId) !== gen;
 }
 
+export function hasActiveRun(botId: string): boolean {
+  return active.has(botId);
+}
+
 export async function stopBot(botId: string): Promise<boolean> {
   bumpGeneration(botId);
   const cur = active.get(botId);
   active.delete(botId);
-  setActivity(botId, "ready", "остановлен");
+  setActivity(botId, "stopped");
   if (!cur) return false;
   try {
     await cur.cancel();

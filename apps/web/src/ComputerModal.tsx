@@ -56,15 +56,21 @@ export function ComputerModal({
   const [status, setStatus] = useState<ComputerStatus>();
   const [urlDraft, setUrlDraft] = useState("");
   const [editingUrl, setEditingUrl] = useState(false);
-  const [pageFocused, setPageFocused] = useState(true);
+  const [pageFocused, setPageFocused] = useState(false);
   const [going, setGoing] = useState(false);
+  const [busy, setBusy] = useState<"take" | "resume" | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const lastMove = useRef(0);
   const pageFocusedRef = useRef(pageFocused);
   pageFocusedRef.current = pageFocused;
+  const live = Boolean(status?.takeover);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
 
   useEffect(() => {
-    const t = setInterval(() => setShot((n) => n + 1), 400);
+    const t = setInterval(() => setShot((n) => n + 1), liveRef.current ? 400 : 1200);
     return () => clearInterval(t);
   }, [botId]);
 
@@ -73,17 +79,18 @@ export function ComputerModal({
       .computerStatus(botId)
       .then((s) => {
         setStatus(s);
-        onStatus(s);
+        onStatusRef.current(s);
         if (!editingUrl) setUrlDraft(s.url || "");
       })
       .catch(() => undefined);
-  }, [shot, botId, editingUrl, onStatus]);
+  }, [shot, botId, editingUrl]);
 
   useEffect(() => {
-    stageRef.current?.focus();
-  }, [botId]);
+    if (live) stageRef.current?.focus();
+  }, [live, botId]);
 
   async function send(body: ComputerInput): Promise<ComputerInputResult | undefined> {
+    if (!liveRef.current) return undefined;
     try {
       const next = await api.computerInput(body);
       setStatus(next);
@@ -103,6 +110,7 @@ export function ComputerModal({
     const el = stageRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      if (!liveRef.current) return;
       e.preventDefault();
       void sendRef.current({ botId, kind: "scroll", dy: e.deltaY });
     };
@@ -112,7 +120,7 @@ export function ComputerModal({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!pageFocusedRef.current) return;
+      if (!liveRef.current || !pageFocusedRef.current) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("input.computer-url, textarea, select")) return;
 
@@ -154,7 +162,6 @@ export function ComputerModal({
         }
         if (letter && "axz".includes(letter)) {
           e.preventDefault();
-          e.stopPropagation();
           void sendRef.current({ botId, kind: "key", key: `Control+${letter}` }).then(() => {
             notify("ok", `На страницу: Ctrl+${letter.toUpperCase()}`);
           });
@@ -164,7 +171,7 @@ export function ComputerModal({
           e.preventDefault();
           notify(
             "err",
-            "Нет панели вкладок Chrome: это трансляция одной страницы, не окно браузера.",
+            "Вкладок Chrome нет в этом кадре. Вкладки и 2FA — в окне Chromium на этом ПК.",
           );
           return;
         }
@@ -187,6 +194,10 @@ export function ComputerModal({
   }, [botId]);
 
   async function go() {
+    if (!live) {
+      notify("err", "Сначала «Взять управление», иначе бот сам ходит по страницам");
+      return;
+    }
     const url = urlDraft.trim();
     if (!url) {
       notify("err", "Введите адрес");
@@ -203,24 +214,48 @@ export function ComputerModal({
   }
 
   function focusPage() {
+    if (!live) {
+      notify("err", "Сначала «Взять управление»");
+      return;
+    }
     setPageFocused(true);
     stageRef.current?.focus();
     notify("ok", "Клавиши идут в страницу бота, не в PAIT");
   }
 
-  async function close() {
-    notify("wait", "Закрываю окно…");
+  async function takeControl() {
+    setBusy("take");
     try {
-      const r = await api.resume(botId);
-      if (r.status) onStatus(r.status);
-      notify(
-        "ok",
-        r.ok ? "Окно закрыто, бот снова может кликать" : "Окно закрыто. Takeover не был включён.",
-      );
+      const r = await api.takeover(botId, "Пользователь взял управление");
+      if (r.status) {
+        setStatus(r.status);
+        onStatus(r.status);
+      }
+      setPageFocused(true);
+      stageRef.current?.focus();
+      notify("ok", "Управление у вас. Chromium на этом ПК — для вкладок и 2FA.");
     } catch (err) {
       notify("err", err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
     }
-    onClose();
+  }
+
+  async function continueBot() {
+    setBusy("resume");
+    try {
+      const r = await api.resume(botId);
+      if (r.status) {
+        setStatus(r.status);
+        onStatus(r.status);
+      }
+      setPageFocused(false);
+      notify("ok", r.ok ? "Бот снова может кликать" : "Takeover не был включён");
+    } catch (err) {
+      notify("err", err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
   }
 
   const host = (() => {
@@ -236,13 +271,14 @@ export function ComputerModal({
       <div className="computer-modal">
         <div className="computer-bar">
           <strong>{botName}</strong>
-          <span className={`computer-focus-chip ${pageFocused ? "on" : ""}`}>
-            {pageFocused ? "ввод → страница" : "ввод → адрес"}
+          <span className={`computer-focus-chip ${live && pageFocused ? "on" : ""}`}>
+            {live ? (pageFocused ? "ввод → страница" : "смотрите") : "только смотрите"}
           </span>
           <input
             className="computer-url"
             value={urlDraft}
             placeholder="https://…"
+            disabled={!live}
             onFocus={() => {
               setEditingUrl(true);
               setPageFocused(false);
@@ -255,19 +291,28 @@ export function ComputerModal({
               }
             }}
           />
-          <button className={`ghost${going ? " busy" : ""}`} disabled={going} onClick={() => void go()}>
+          <button className={`ghost${going ? " busy" : ""}`} disabled={going || !live} onClick={() => void go()}>
             {going ? "Переход…" : "Перейти"}
           </button>
-          <button className={pageFocused ? "ok" : "ghost"} onClick={focusPage}>
-            Клавиши → страница
-          </button>
-          <button className="primary" onClick={() => void close()}>
-            Закрыть окно
-          </button>
+          <div className="computer-bar-actions">
+            <button
+              className="primary"
+              disabled={busy === "take" || live}
+              onClick={() => void takeControl()}
+            >
+              {busy === "take" ? "Открываю…" : "Взять управление"}
+            </button>
+            <button className="ok" disabled={busy === "resume" || !live} onClick={() => void continueBot()}>
+              {busy === "resume" ? "Возвращаю…" : "Продолжить"}
+            </button>
+            <button className="ghost" onClick={onClose}>
+              Закрыть
+            </button>
+          </div>
         </div>
         <p className="muted computer-hint">
-          Это JPEG текущей страницы Playwright, не окно Chrome. Панели вкладок нет — у бота одна
-          вкладка. Ctrl+C / Ctrl+V работают при «ввод → страница», в том числе на русской раскладке.
+          В PAIT видна страница (JPEG). Вкладки, пароль и 2FA — в окне Chromium на этом ПК после
+          «Взять управление». Закрытие окна не снимает takeover само.
         </p>
         <div className="computer-chrome">
           <div className="computer-tabs" aria-hidden="true">
@@ -278,14 +323,15 @@ export function ComputerModal({
           </div>
           <div
             ref={stageRef}
-            className={`computer-stage${pageFocused ? " is-live" : " is-idle"}`}
+            className={`computer-stage${live && pageFocused ? " is-live" : " is-idle"}`}
             tabIndex={0}
-            onFocus={() => setPageFocused(true)}
+            onFocus={() => live && setPageFocused(true)}
           >
             <div
               className="computer-frame"
               onContextMenu={(e) => e.preventDefault()}
               onPointerDown={(e) => {
+                if (!live) return;
                 (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
                 setPageFocused(true);
                 stageRef.current?.focus();
@@ -293,7 +339,7 @@ export function ComputerModal({
                 void send({ botId, kind: "down", nx, ny, button: buttonOf(e.button) });
               }}
               onPointerMove={(e) => {
-                if (!e.buttons) return;
+                if (!live || !e.buttons) return;
                 const now = Date.now();
                 if (now - lastMove.current < 40) return;
                 lastMove.current = now;
@@ -301,6 +347,7 @@ export function ComputerModal({
                 void send({ botId, kind: "move", nx, ny });
               }}
               onPointerUp={(e) => {
+                if (!live) return;
                 const { nx, ny } = coords(e.currentTarget, e.clientX, e.clientY);
                 void send({ botId, kind: "up", nx, ny, button: buttonOf(e.button) });
               }}
@@ -309,9 +356,17 @@ export function ComputerModal({
             </div>
           </div>
         </div>
-        <p className="muted">
+        <p className="muted computer-foot">
           {status?.title || "—"}
-          {status?.takeover ? " · бот ждёт, пока вы закончите в этом окне" : ""}
+          {live ? " · бот ждёт, пока вы закончите" : " · бот может кликать сам"}
+          {live ? (
+            <>
+              {" · "}
+              <button type="button" className="linkish" onClick={focusPage}>
+                Клавиши → страница
+              </button>
+            </>
+          ) : null}
         </p>
       </div>
     </div>

@@ -8,7 +8,7 @@ import { getSettings, publicSettings, updateSettings } from "./settings.ts";
 import { listModels, loginWithCursor, errorMessage, readStoredApiKey, verifyCursor } from "@pait/cursor-bridge";
 import { bus } from "./bus.ts";
 import { approvals, computer, listStoredApprovals } from "./context.ts";
-import { handleUserMessage, handleGroupMessage, disposeSessions, stopBot } from "./runner.ts";
+import { handleUserMessage, handleGroupMessage, disposeSessions, stopBot, dropBotSession } from "./runner.ts";
 import {
   listGroups,
   getGroup,
@@ -40,7 +40,7 @@ import {
 } from "./skills.ts";
 import { listMemories, addMemory, deleteMemory } from "./memories.ts";
 import { composerDirectory, type MessageOpts } from "./mentions.ts";
-import { listCursorMcpServers } from "./mcp.ts";
+import { listMcpServers, setMcpEnabled, addCustomMcp, deleteCustomMcp, MCP_HINT } from "./mcp.ts";
 import { notifyTakeover } from "./notify.ts";
 import {
   authMiddleware,
@@ -55,12 +55,13 @@ import {
   readToken,
   type AuthedRequest,
 } from "./auth.ts";
-import { listActivity } from "./activity.ts";
+import { listActivity, setActivity, hasActiveRun } from "./activity.ts";
 import { listAudit, writeAudit } from "./audit.ts";
-import { usageToday } from "./budget.ts";
+import { usageToday, usageTable, type UsageRange } from "./budget.ts";
 import {
-  listConversations,
-  openConversation,
+  activateConversation,
+  conversationBundle,
+  getConversation,
   startNewChat,
   backfillConversations,
 } from "./conversations.ts";
@@ -169,7 +170,13 @@ app.get("/api/activity", (_req, res) => {
 });
 
 app.get("/api/usage", (req: AuthedRequest, res) => {
-  res.json(usageToday(req.user?.id));
+  const raw = typeof req.query.range === "string" ? req.query.range : "day";
+  const range: UsageRange =
+    raw === "hour" || raw === "week" || raw === "month" || raw === "day" ? raw : "day";
+  res.json({
+    ...usageToday(req.user?.id),
+    ...usageTable(range, req.user?.id),
+  });
 });
 
 app.get("/api/audit", (req: AuthedRequest, res) => {
@@ -188,6 +195,7 @@ app.put("/api/settings", (req, res) => {
     cloudStartingRef?: string;
     autoCreatePR?: boolean;
     useCursorMcp?: boolean;
+    approvalPreset?: "trust" | "strict";
     notifyTakeover?: boolean;
     listenLan?: boolean;
     publicUrl?: string;
@@ -195,6 +203,8 @@ app.put("/api/settings", (req, res) => {
     watchBrowser?: boolean;
     dailyRunLimitUser?: number;
     dailyRunLimitBot?: number;
+    dailyTokenLimitUser?: number;
+    dailyTokenLimitBot?: number;
     telegramBotToken?: string;
     telegramAllowFrom?: string;
     notifyTelegramApprovals?: boolean;
@@ -208,6 +218,7 @@ app.put("/api/settings", (req, res) => {
     cloudStartingRef: body.cloudStartingRef,
     autoCreatePR: body.autoCreatePR,
     useCursorMcp: body.useCursorMcp,
+    approvalPreset: body.approvalPreset,
     notifyTakeover: body.notifyTakeover,
     listenLan: body.listenLan,
     publicUrl: body.publicUrl,
@@ -215,6 +226,8 @@ app.put("/api/settings", (req, res) => {
     watchBrowser: body.watchBrowser,
     dailyRunLimitUser: body.dailyRunLimitUser,
     dailyRunLimitBot: body.dailyRunLimitBot,
+    dailyTokenLimitUser: body.dailyTokenLimitUser,
+    dailyTokenLimitBot: body.dailyTokenLimitBot,
     telegramBotToken: body.telegramBotToken,
     telegramAllowFrom: body.telegramAllowFrom,
     notifyTelegramApprovals: body.notifyTelegramApprovals,
@@ -342,19 +355,38 @@ app.get("/api/bots/:id/conversations", (req, res) => {
     res.status(404).json({ error: "not found" });
     return;
   }
-  res.json({
-    open: openConversation({ botId: req.params.id }),
-    archived: listConversations({ botId: req.params.id, archived: true }),
-  });
+  res.json(conversationBundle({ botId: req.params.id }));
 });
 
-app.post("/api/bots/:id/conversations", (req, res) => {
+app.post("/api/bots/:id/conversations", async (req, res) => {
   if (!botVisible(getBot(req.params.id))) {
     res.status(404).json({ error: "not found" });
     return;
   }
   const conv = startNewChat({ botId: req.params.id });
+  updateBot(req.params.id, { cursorAgentId: null });
+  await dropBotSession(req.params.id);
   res.status(201).json({ conversation: conv });
+});
+
+app.post("/api/bots/:id/conversations/:convId/open", async (req, res) => {
+  if (!botVisible(getBot(req.params.id))) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const existing = getConversation(req.params.convId);
+  if (!existing || existing.botId !== req.params.id || existing.groupId) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  try {
+    const conversation = activateConversation(existing.id);
+    updateBot(req.params.id, { cursorAgentId: conversation.cursorAgentId });
+    await dropBotSession(req.params.id);
+    res.json({ conversation });
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err) });
+  }
 });
 
 app.post("/api/bots/:id/messages", async (req, res) => {
@@ -425,12 +457,37 @@ app.get("/api/groups/:id/messages", (req, res) => {
   res.json({ messages: listGroupMessages(req.params.id, 200, conversationId) });
 });
 
+app.get("/api/groups/:id/conversations", (req, res) => {
+  if (!getGroup(req.params.id)) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  res.json(conversationBundle({ groupId: req.params.id }));
+});
+
 app.post("/api/groups/:id/conversations", (req, res) => {
   if (!getGroup(req.params.id)) {
     res.status(404).json({ error: "not found" });
     return;
   }
   res.status(201).json({ conversation: startNewChat({ groupId: req.params.id }) });
+});
+
+app.post("/api/groups/:id/conversations/:convId/open", (req, res) => {
+  if (!getGroup(req.params.id)) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const existing = getConversation(req.params.convId);
+  if (!existing || existing.groupId !== req.params.id) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  try {
+    res.json({ conversation: activateConversation(existing.id) });
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err) });
+  }
 });
 
 app.post("/api/groups/:id/messages", async (req, res) => {
@@ -563,10 +620,51 @@ app.get("/api/composer", (_req, res) => {
 
 app.get("/api/mcp", (_req, res) => {
   res.json({
-    useCursorMcp: getSettings().useCursorMcp,
-    servers: listCursorMcpServers(),
-    hint: "OAuth для Gmail/Calendar/Notion делается в Cursor. SDK подхватывает ~/.cursor/mcp.json через settingSources.",
+    servers: listMcpServers(),
+    hint: MCP_HINT,
   });
+});
+
+app.put("/api/mcp/:name", (req, res) => {
+  try {
+    const enabled = (req.body as { enabled?: boolean }).enabled;
+    if (typeof enabled !== "boolean") {
+      res.status(400).json({ error: "enabled must be boolean" });
+      return;
+    }
+    const server = setMcpEnabled(req.params.name, enabled);
+    res.json({ server });
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err) });
+  }
+});
+
+app.post("/api/mcp", (req, res) => {
+  try {
+    const body = req.body as { name?: string; command?: string; args?: string | string[]; url?: string };
+    const server = addCustomMcp({
+      name: body.name ?? "",
+      command: body.command,
+      args: body.args,
+      url: body.url,
+    });
+    res.status(201).json({ server });
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err) });
+  }
+});
+
+app.delete("/api/mcp/:name", (req, res) => {
+  try {
+    const ok = deleteCustomMcp(req.params.name);
+    if (!ok) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: errorMessage(err) });
+  }
 });
 
 app.get("/api/skills", (_req, res) => {
@@ -821,9 +919,6 @@ app.post("/api/computer/open", async (req, res) => {
       return;
     }
     await computer.attach(botId);
-    const headed = (req.body as { headed?: boolean })?.headed === true || getSettings().headedOnTakeover;
-    if (headed) await computer.ensureHeaded(botId);
-    computer.beginUserControl(botId, "Пользователь открыл браузер");
     const status = await computer.liveStatus(botId);
     bus.emitEvent({ type: "computer", status });
     res.json(status);
@@ -904,21 +999,31 @@ app.post("/api/computer/input", async (req, res) => {
 
 app.post("/api/computer/takeover", async (req, res) => {
   const botId = (req.body as { botId?: string })?.botId;
-  const reason = (req.body as { reason?: string })?.reason || "User requested control";
+  const reason = (req.body as { reason?: string })?.reason || "Пользователь взял управление";
   if (!botId) {
     res.status(400).json({ error: "botId required" });
     return;
   }
-  void computer.requestTakeover(botId, reason, undefined, getSettings().headedOnTakeover);
-  const bot = getBot(botId);
-  notifyTakeover(bot?.name || "бот", reason);
-  res.json({ ok: true });
+  try {
+    await computer.attach(botId);
+    if (getSettings().headedOnTakeover) await computer.ensureHeaded(botId);
+    computer.beginUserControl(botId, reason);
+    setActivity(botId, "waiting_you", reason);
+    const status = await computer.liveStatus(botId);
+    bus.emitEvent({ type: "computer", status });
+    const bot = getBot(botId);
+    notifyTakeover(bot?.name || "бот", reason);
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(500).json({ error: errorMessage(err) });
+  }
 });
 
 app.post("/api/computer/resume", async (req, res) => {
   const botId = (req.body as { botId?: string })?.botId;
   const ok = computer.resume(botId);
   const status = await computer.liveStatus(botId);
+  if (ok && botId) setActivity(botId, hasActiveRun(botId) ? "thinking" : "ready");
   bus.emitEvent({ type: "computer", status });
   res.json({ ok, status });
 });

@@ -37,6 +37,8 @@ export type CustomTools = NonNullable<
   NonNullable<Parameters<typeof Agent.create>[0]["local"]>["customTools"]
 >;
 
+export type McpServers = NonNullable<Parameters<typeof Agent.create>[0]["mcpServers"]>;
+
 type LocalOpts = {
   apiKey: string;
   modelId: string;
@@ -46,7 +48,38 @@ type LocalOpts = {
   tools?: string[];
   disallowedTools?: string[];
   settingSources?: Array<"project" | "user" | "team" | "mdm" | "plugins" | "all">;
+  mcpServers?: McpServers;
 };
+
+export type TokenCounts = {
+  tokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
+};
+
+export function tokensFromUsage(usage: unknown): TokenCounts | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const rec = usage as {
+    totalTokens?: unknown;
+    inputTokens?: unknown;
+    outputTokens?: unknown;
+    usage?: unknown;
+  };
+  if (rec.usage && rec.usage !== usage) {
+    const nested = tokensFromUsage(rec.usage);
+    if (nested) return nested;
+  }
+  const input = typeof rec.inputTokens === "number" ? rec.inputTokens : undefined;
+  const output = typeof rec.outputTokens === "number" ? rec.outputTokens : undefined;
+  const total =
+    typeof rec.totalTokens === "number"
+      ? rec.totalTokens
+      : input != null || output != null
+        ? (input ?? 0) + (output ?? 0)
+        : undefined;
+  if (total == null || !Number.isFinite(total) || total <= 0) return undefined;
+  return { tokens: total, inputTokens: input, outputTokens: output };
+}
 
 function parseParameters(raw: unknown): ModelParam[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -184,6 +217,11 @@ export async function listModels(apiKey?: string): Promise<ModelInfo[]> {
   }
 }
 
+function withMcp(opts: LocalOpts): { mcpServers?: McpServers } {
+  if (!opts.mcpServers || !Object.keys(opts.mcpServers).length) return {};
+  return { mcpServers: opts.mcpServers };
+}
+
 export async function createLocalAgent(opts: LocalOpts) {
   return Agent.create({
     apiKey: opts.apiKey,
@@ -196,6 +234,7 @@ export async function createLocalAgent(opts: LocalOpts) {
     },
     ...(opts.tools ? { tools: opts.tools as never } : {}),
     ...(opts.disallowedTools ? { disallowedTools: opts.disallowedTools as never } : {}),
+    ...withMcp(opts),
   });
 }
 
@@ -211,7 +250,28 @@ export async function resumeLocalAgent(agentId: string, opts: LocalOpts) {
     },
     ...(opts.tools ? { tools: opts.tools as never } : {}),
     ...(opts.disallowedTools ? { disallowedTools: opts.disallowedTools as never } : {}),
+    ...withMcp(opts),
   });
+}
+
+export async function usageFromAgent(
+  agent: { getUsage?: (opts?: { runId?: string }) => Promise<unknown> },
+  runId?: string,
+): Promise<TokenCounts | undefined> {
+  if (typeof agent.getUsage !== "function") return undefined;
+  try {
+    const raw = await agent.getUsage(runId ? { runId } : undefined);
+    const direct = tokensFromUsage(raw);
+    if (direct) return direct;
+    if (raw && typeof raw === "object" && Array.isArray((raw as { runs?: unknown }).runs)) {
+      const runs = (raw as { runs: Array<{ runId?: string; usage?: unknown }> }).runs;
+      const hit = (runId ? runs.find((r) => r.runId === runId) : undefined) ?? runs.at(-1);
+      return tokensFromUsage(hit?.usage);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export async function spawnCloudAgent(opts: {
@@ -243,7 +303,11 @@ export async function spawnCloudAgent(opts: {
       git: "git" in result ? result.git : undefined,
     };
   } finally {
-    await agent.close().catch(() => undefined);
+    try {
+      await agent.close();
+    } catch {
+      /* ignore */
+    }
   }
 }
 

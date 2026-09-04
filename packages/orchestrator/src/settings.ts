@@ -1,5 +1,5 @@
 import { db } from "./db.ts";
-import type { AppSettings, PublicSettings } from "./types.ts";
+import type { AppSettings, ApprovalPreset, PublicSettings } from "./types.ts";
 import { setupRequired } from "./auth.ts";
 
 function asBool(raw: string | undefined, fallback: boolean): boolean {
@@ -13,6 +13,10 @@ function asInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function asPreset(raw: string | undefined, fallback: ApprovalPreset): ApprovalPreset {
+  return raw === "strict" || raw === "trust" ? raw : fallback;
+}
+
 const DEFAULTS: AppSettings = {
   apiKey: "",
   defaultModel: "composer-2.5",
@@ -20,6 +24,7 @@ const DEFAULTS: AppSettings = {
   cloudStartingRef: "main",
   autoCreatePR: true,
   useCursorMcp: true,
+  approvalPreset: "trust",
   notifyTakeover: true,
   listenLan: true,
   publicUrl: "http://127.0.0.1:5173",
@@ -27,6 +32,8 @@ const DEFAULTS: AppSettings = {
   watchBrowser: true,
   dailyRunLimitUser: 40,
   dailyRunLimitBot: 15,
+  dailyTokenLimitUser: 0,
+  dailyTokenLimitBot: 0,
   telegramBotToken: "",
   telegramAllowFrom: "",
   notifyTelegramApprovals: true,
@@ -55,6 +62,7 @@ export function getSettings(): AppSettings {
     cloudStartingRef: getRaw("cloudStartingRef") ?? DEFAULTS.cloudStartingRef,
     autoCreatePR: asBool(getRaw("autoCreatePR"), DEFAULTS.autoCreatePR),
     useCursorMcp: asBool(getRaw("useCursorMcp"), DEFAULTS.useCursorMcp),
+    approvalPreset: asPreset(getRaw("approvalPreset"), DEFAULTS.approvalPreset),
     notifyTakeover: asBool(getRaw("notifyTakeover"), DEFAULTS.notifyTakeover),
     listenLan: asBool(getRaw("listenLan"), DEFAULTS.listenLan),
     publicUrl: getRaw("publicUrl") ?? DEFAULTS.publicUrl,
@@ -62,6 +70,8 @@ export function getSettings(): AppSettings {
     watchBrowser: asBool(getRaw("watchBrowser"), DEFAULTS.watchBrowser),
     dailyRunLimitUser: asInt(getRaw("dailyRunLimitUser"), DEFAULTS.dailyRunLimitUser),
     dailyRunLimitBot: asInt(getRaw("dailyRunLimitBot"), DEFAULTS.dailyRunLimitBot),
+    dailyTokenLimitUser: asInt(getRaw("dailyTokenLimitUser"), DEFAULTS.dailyTokenLimitUser),
+    dailyTokenLimitBot: asInt(getRaw("dailyTokenLimitBot"), DEFAULTS.dailyTokenLimitBot),
     telegramBotToken: getRaw("telegramBotToken") ?? DEFAULTS.telegramBotToken,
     telegramAllowFrom: getRaw("telegramAllowFrom") ?? DEFAULTS.telegramAllowFrom,
     notifyTelegramApprovals: asBool(getRaw("notifyTelegramApprovals"), DEFAULTS.notifyTelegramApprovals),
@@ -81,6 +91,7 @@ export function publicSettings(): PublicSettings {
     cloudStartingRef: s.cloudStartingRef,
     autoCreatePR: s.autoCreatePR,
     useCursorMcp: s.useCursorMcp,
+    approvalPreset: s.approvalPreset,
     notifyTakeover: s.notifyTakeover,
     listenLan: s.listenLan,
     publicUrl: s.publicUrl,
@@ -88,6 +99,8 @@ export function publicSettings(): PublicSettings {
     watchBrowser: s.watchBrowser,
     dailyRunLimitUser: s.dailyRunLimitUser,
     dailyRunLimitBot: s.dailyRunLimitBot,
+    dailyTokenLimitUser: s.dailyTokenLimitUser,
+    dailyTokenLimitBot: s.dailyTokenLimitBot,
     hasTelegramToken: Boolean(s.telegramBotToken),
     telegramAllowFrom: s.telegramAllowFrom,
     notifyTelegramApprovals: s.notifyTelegramApprovals,
@@ -108,6 +121,9 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   }
   if (typeof patch.autoCreatePR === "boolean") next.autoCreatePR = patch.autoCreatePR;
   if (typeof patch.useCursorMcp === "boolean") next.useCursorMcp = patch.useCursorMcp;
+  if (patch.approvalPreset === "trust" || patch.approvalPreset === "strict") {
+    next.approvalPreset = patch.approvalPreset;
+  }
   if (typeof patch.notifyTakeover === "boolean") next.notifyTakeover = patch.notifyTakeover;
   if (typeof patch.listenLan === "boolean") next.listenLan = patch.listenLan;
   if (typeof patch.publicUrl === "string") next.publicUrl = patch.publicUrl.trim();
@@ -118,6 +134,12 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   }
   if (typeof patch.dailyRunLimitBot === "number" && Number.isFinite(patch.dailyRunLimitBot)) {
     next.dailyRunLimitBot = Math.max(0, Math.round(patch.dailyRunLimitBot));
+  }
+  if (typeof patch.dailyTokenLimitUser === "number" && Number.isFinite(patch.dailyTokenLimitUser)) {
+    next.dailyTokenLimitUser = Math.max(0, Math.round(patch.dailyTokenLimitUser));
+  }
+  if (typeof patch.dailyTokenLimitBot === "number" && Number.isFinite(patch.dailyTokenLimitBot)) {
+    next.dailyTokenLimitBot = Math.max(0, Math.round(patch.dailyTokenLimitBot));
   }
   if (typeof patch.telegramBotToken === "string") {
     const t = patch.telegramBotToken.trim();
@@ -133,6 +155,7 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   setRaw("cloudStartingRef", next.cloudStartingRef);
   setRaw("autoCreatePR", String(next.autoCreatePR));
   setRaw("useCursorMcp", String(next.useCursorMcp));
+  setRaw("approvalPreset", next.approvalPreset);
   setRaw("notifyTakeover", String(next.notifyTakeover));
   setRaw("listenLan", String(next.listenLan));
   setRaw("publicUrl", next.publicUrl);
@@ -140,6 +163,8 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   setRaw("watchBrowser", String(next.watchBrowser));
   setRaw("dailyRunLimitUser", String(next.dailyRunLimitUser));
   setRaw("dailyRunLimitBot", String(next.dailyRunLimitBot));
+  setRaw("dailyTokenLimitUser", String(next.dailyTokenLimitUser));
+  setRaw("dailyTokenLimitBot", String(next.dailyTokenLimitBot));
   setRaw("telegramBotToken", next.telegramBotToken);
   setRaw("telegramAllowFrom", next.telegramAllowFrom);
   setRaw("notifyTelegramApprovals", String(next.notifyTelegramApprovals));
@@ -150,4 +175,8 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
 
 export function setApiKey(apiKey: string): void {
   setRaw("apiKey", apiKey);
+}
+
+export function strictApprovals(): boolean {
+  return getSettings().approvalPreset === "strict";
 }

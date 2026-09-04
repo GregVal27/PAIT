@@ -12,6 +12,16 @@ export type Bot = {
   ownerId?: string | null;
 };
 
+export type Conversation = {
+  id: string;
+  botId: string | null;
+  groupId: string | null;
+  title: string;
+  archived: boolean;
+  cursorAgentId?: string | null;
+  createdAt: number;
+};
+
 export type Group = {
   id: string;
   name: string;
@@ -32,6 +42,8 @@ export type ChatMessage = {
   reactions: string[];
 };
 
+export type ApprovalPreset = "trust" | "strict";
+
 export type PublicSettings = {
   hasApiKey: boolean;
   apiKeyPreview: string;
@@ -40,6 +52,7 @@ export type PublicSettings = {
   cloudStartingRef: string;
   autoCreatePR: boolean;
   useCursorMcp: boolean;
+  approvalPreset: ApprovalPreset;
   notifyTakeover: boolean;
   listenLan: boolean;
   publicUrl: string;
@@ -47,6 +60,8 @@ export type PublicSettings = {
   watchBrowser: boolean;
   dailyRunLimitUser: number;
   dailyRunLimitBot: number;
+  dailyTokenLimitUser: number;
+  dailyTokenLimitBot: number;
   hasTelegramToken: boolean;
   telegramAllowFrom: string;
   notifyTelegramApprovals: boolean;
@@ -111,7 +126,30 @@ export type McpServer = {
   name: string;
   command?: string;
   url?: string;
-  source: string;
+  source: "cursor" | "custom" | string;
+  enabled?: boolean;
+  kind?: string;
+};
+
+export type UsageRange = "hour" | "day" | "week" | "month";
+
+export type UsageSnapshot = {
+  user: number;
+  limitUser: number;
+  limitBot: number;
+  tokensUser: number | null;
+  tokenLimitUser: number;
+  tokenLimitBot: number;
+  range: UsageRange;
+  hint: string;
+  rows: Array<{
+    botId: string;
+    name: string;
+    runs: number;
+    tokens: number | null;
+    tokensKnown: boolean;
+  }>;
+  totals: { runs: number; tokens: number | null; tokensKnown: boolean };
 };
 
 export type ComposerDirectory = {
@@ -178,9 +216,25 @@ export type AuditEntry = {
   detail: string | null;
 };
 
+export type ActivityStatus =
+  | "ready"
+  | "thinking"
+  | "answering"
+  | "mcp"
+  | "mail"
+  | "calendar"
+  | "browser_search"
+  | "browser_open"
+  | "browser_click"
+  | "browser_type"
+  | "waiting_you"
+  | "waiting_ok"
+  | "cloud"
+  | "stopped";
+
 export type BotActivity = {
   botId: string;
-  status: "thinking" | "clicking" | "waiting" | "ready";
+  status: ActivityStatus;
   detail?: string;
 };
 

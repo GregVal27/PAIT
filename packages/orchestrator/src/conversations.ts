@@ -7,6 +7,7 @@ export type Conversation = {
   groupId: string | null;
   title: string;
   archived: boolean;
+  cursorAgentId: string | null;
   createdAt: number;
 };
 
@@ -17,8 +18,38 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     groupId: row.group_id ? String(row.group_id) : null,
     title: String(row.title),
     archived: Number(row.archived) === 1,
+    cursorAgentId: row.cursor_agent_id ? String(row.cursor_agent_id) : null,
     createdAt: Number(row.created_at),
   };
+}
+
+function stampTitle(at = Date.now()): string {
+  return `Чат · ${new Date(at).toLocaleString("ru", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
+}
+
+function conversationHasMessages(id: string): boolean {
+  const row = db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1").get(id);
+  return Boolean(row);
+}
+
+function discardIfEmpty(id: string): void {
+  if (conversationHasMessages(id)) return;
+  db.prepare("DELETE FROM conversations WHERE id = ?").run(id);
+}
+
+function titleFromMessages(conversationId: string): string | undefined {
+  const row = db
+    .prepare(
+      "SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY created_at ASC LIMIT 1",
+    )
+    .get(conversationId) as { content: string } | undefined;
+  const text = row?.content?.replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, 56) : undefined;
 }
 
 export function listConversations(input: { botId?: string; groupId?: string; archived?: boolean }): Conversation[] {
@@ -40,6 +71,15 @@ export function listConversations(input: { botId?: string; groupId?: string; arc
   return [];
 }
 
+export function conversationBundle(input: { botId?: string; groupId?: string }): {
+  open: Conversation;
+  archived: Conversation[];
+} {
+  const open = openConversation(input);
+  const archived = listConversations({ ...input, archived: true });
+  return { open, archived };
+}
+
 export function getConversation(id: string): Conversation | undefined {
   const row = db.prepare("SELECT * FROM conversations WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   return row ? rowToConversation(row) : undefined;
@@ -53,7 +93,7 @@ export function openConversation(input: { botId?: string; groupId?: string }): C
       )
       .get(input.groupId) as Record<string, unknown> | undefined;
     if (row) return rowToConversation(row);
-    return createConversation({ groupId: input.groupId, title: "Чат" });
+    return createConversation({ groupId: input.groupId, title: stampTitle() });
   }
   if (input.botId) {
     const row = db
@@ -62,7 +102,7 @@ export function openConversation(input: { botId?: string; groupId?: string }): C
       )
       .get(input.botId) as Record<string, unknown> | undefined;
     if (row) return rowToConversation(row);
-    return createConversation({ botId: input.botId, title: "Чат" });
+    return createConversation({ botId: input.botId, title: stampTitle() });
   }
   throw new Error("botId or groupId required");
 }
@@ -72,13 +112,14 @@ export function createConversation(input: { botId?: string; groupId?: string; ti
     id: crypto.randomUUID(),
     botId: input.botId ?? null,
     groupId: input.groupId ?? null,
-    title: (input.title ?? "Чат").trim() || "Чат",
+    title: (input.title ?? stampTitle()).trim() || stampTitle(),
     archived: false,
+    cursorAgentId: null,
     createdAt: Date.now(),
   };
   db.prepare(
-    "INSERT INTO conversations (id, bot_id, group_id, title, archived, created_at) VALUES (?, ?, ?, ?, 0, ?)",
-  ).run(conv.id, conv.botId, conv.groupId, conv.title, conv.createdAt);
+    "INSERT INTO conversations (id, bot_id, group_id, title, archived, cursor_agent_id, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+  ).run(conv.id, conv.botId, conv.groupId, conv.title, conv.cursorAgentId, conv.createdAt);
   bus.emitEvent({ type: "conversations", botId: conv.botId ?? undefined, groupId: conv.groupId ?? undefined });
   return conv;
 }
@@ -86,15 +127,39 @@ export function createConversation(input: { botId?: string; groupId?: string; ti
 export function archiveConversation(id: string): Conversation | undefined {
   const current = getConversation(id);
   if (!current) return undefined;
-  db.prepare("UPDATE conversations SET archived = 1 WHERE id = ?").run(id);
+  const title =
+    current.title.startsWith("Чат") ? titleFromMessages(id) || current.title : current.title;
+  db.prepare("UPDATE conversations SET archived = 1, title = ? WHERE id = ?").run(title, id);
   bus.emitEvent({ type: "conversations", botId: current.botId ?? undefined, groupId: current.groupId ?? undefined });
-  return { ...current, archived: true };
+  return { ...current, archived: true, title };
 }
 
 export function startNewChat(input: { botId?: string; groupId?: string }): Conversation {
   const open = openConversation(input);
+  if (!conversationHasMessages(open.id)) return open;
   archiveConversation(open.id);
-  return createConversation({ ...input, title: "Чат" });
+  return createConversation({ ...input, title: stampTitle() });
+}
+
+export function activateConversation(id: string): Conversation {
+  const target = getConversation(id);
+  if (!target) throw new Error("Чат не найден");
+  const key = target.groupId ? { groupId: target.groupId } : { botId: target.botId ?? undefined };
+  const current = openConversation(key);
+  if (current.id !== target.id) {
+    if (conversationHasMessages(current.id)) archiveConversation(current.id);
+    else discardIfEmpty(current.id);
+  }
+  db.prepare("UPDATE conversations SET archived = 0 WHERE id = ?").run(id);
+  bus.emitEvent({ type: "conversations", botId: target.botId ?? undefined, groupId: target.groupId ?? undefined });
+  const next = getConversation(id);
+  if (!next) throw new Error("Чат не найден");
+  return next;
+}
+
+export function bindConversationAgent(input: { botId?: string; groupId?: string }, agentId: string | null): void {
+  const open = openConversation(input);
+  db.prepare("UPDATE conversations SET cursor_agent_id = ? WHERE id = ?").run(agentId, open.id);
 }
 
 export function backfillConversations(): void {

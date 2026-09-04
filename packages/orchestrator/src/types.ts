@@ -38,6 +38,8 @@ export type RunRecord = {
   finishedAt: number | null;
 };
 
+export type ApprovalPreset = "trust" | "strict";
+
 export type AppSettings = {
   apiKey: string;
   defaultModel: string;
@@ -45,6 +47,7 @@ export type AppSettings = {
   cloudStartingRef: string;
   autoCreatePR: boolean;
   useCursorMcp: boolean;
+  approvalPreset: ApprovalPreset;
   notifyTakeover: boolean;
   listenLan: boolean;
   publicUrl: string;
@@ -52,6 +55,8 @@ export type AppSettings = {
   watchBrowser: boolean;
   dailyRunLimitUser: number;
   dailyRunLimitBot: number;
+  dailyTokenLimitUser: number;
+  dailyTokenLimitBot: number;
   telegramBotToken: string;
   telegramAllowFrom: string;
   notifyTelegramApprovals: boolean;
@@ -67,6 +72,7 @@ export type PublicSettings = {
   cloudStartingRef: string;
   autoCreatePR: boolean;
   useCursorMcp: boolean;
+  approvalPreset: ApprovalPreset;
   notifyTakeover: boolean;
   listenLan: boolean;
   publicUrl: string;
@@ -74,6 +80,8 @@ export type PublicSettings = {
   watchBrowser: boolean;
   dailyRunLimitUser: number;
   dailyRunLimitBot: number;
+  dailyTokenLimitUser: number;
+  dailyTokenLimitBot: number;
   hasTelegramToken: boolean;
   telegramAllowFrom: string;
   notifyTelegramApprovals: boolean;
@@ -89,9 +97,25 @@ export type CursorStatus = {
   error?: string;
 };
 
+export type ActivityStatus =
+  | "ready"
+  | "thinking"
+  | "answering"
+  | "mcp"
+  | "mail"
+  | "calendar"
+  | "browser_search"
+  | "browser_open"
+  | "browser_click"
+  | "browser_type"
+  | "waiting_you"
+  | "waiting_ok"
+  | "cloud"
+  | "stopped";
+
 export type BotActivity = {
   botId: string;
-  status: "thinking" | "clicking" | "waiting" | "ready";
+  status: ActivityStatus;
   detail?: string;
 };
 

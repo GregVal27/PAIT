@@ -11,4 +11,5 @@ data/**
 playwright-report/
 test-results/
 apps/web/dist/
+*.tsbuildinfo
 *.local

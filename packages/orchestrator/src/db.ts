@@ -89,6 +89,10 @@ db.exec(`
   if (!msgCols2.some((c) => c.name === "conversation_id")) {
     db.exec("ALTER TABLE messages ADD COLUMN conversation_id TEXT");
   }
+  const convCols = db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>;
+  if (convCols.length && !convCols.some((c) => c.name === "cursor_agent_id")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN cursor_agent_id TEXT");
+  }
   const routineCols = db.prepare("PRAGMA table_info(routines)").all() as Array<{ name: string }>;
   if (!routineCols.some((c) => c.name === "trigger_kind")) {
     db.exec("ALTER TABLE routines ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'interval'");
@@ -171,6 +175,7 @@ db.exec(`
     group_id TEXT,
     title TEXT NOT NULL,
     archived INTEGER NOT NULL DEFAULT 0,
+    cursor_agent_id TEXT,
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS audit_log (
@@ -199,4 +204,33 @@ db.exec(`
     status TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS mcp_servers (
+    name TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    kind TEXT,
+    command TEXT,
+    args TEXT,
+    url TEXT,
+    env TEXT,
+    headers TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS run_usage (
+    id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    run_id TEXT,
+    cursor_run_id TEXT,
+    tokens INTEGER,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    at INTEGER NOT NULL
+  );
 `);
+
+{
+  const convCols = db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>;
+  if (!convCols.some((c) => c.name === "cursor_agent_id")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN cursor_agent_id TEXT");
+  }
+}

@@ -5,6 +5,9 @@ import {
   isCursorError,
   buildModelSelection,
   listModels,
+  tokensFromUsage,
+  usageFromAgent,
+  type McpServers,
 } from "@pait/cursor-bridge";
 import { getBot, listBots, updateBot } from "./bots.ts";
 import { addMessage, getMessage, listThreadContext, formatReactionHints } from "./messages.ts";
@@ -21,7 +24,10 @@ import { formatSkillBody, formatSkills, getSkill } from "./skills.ts";
 import { resolveMentions, type MessageOpts } from "./mentions.ts";
 import { runOrigin, type RunOrigin } from "./run-context.ts";
 import { formatOpenTasks } from "./tasks.ts";
-import { assertBudget } from "./budget.ts";
+import { bindConversationAgent } from "./conversations.ts";
+import { assertBudget, recordRunUsage } from "./budget.ts";
+import { enabledMcpServers, mcpFingerprint } from "./mcp.ts";
+import { activityFromTool } from "./status.ts";
 import {
   attachRun,
   currentGeneration,
@@ -37,7 +43,7 @@ type AgentHandle = {
   agent: Awaited<ReturnType<typeof createLocalAgent>>;
   modelId: string;
   fast: boolean;
-  useCursorMcp: boolean;
+  mcpKey: string;
 };
 
 const sessions = new Map<string, AgentHandle>();
@@ -109,7 +115,7 @@ function composePrompt(bot: Bot, text: string, origin?: RunOrigin): string {
     "",
     skill ? formatSkillBody(skill) : "",
     origin?.forceApproval
-      ? "This is a skill test-run. Every send/publish/click with side effects MUST call request_approval or wait for approval before acting."
+      ? "This is a skill test-run in «спрашивать чаще». Pause on send/publish/submit and RISK clicks."
       : "",
     "",
     formatOpenTasks(bot.id, origin?.groupId),
@@ -127,6 +133,7 @@ function composePrompt(bot: Bot, text: string, origin?: RunOrigin): string {
     threadBlock,
     "Hard rules:",
     "- Do not ask the user to paste passwords, 2FA codes, or payment details in chat. Call request_takeover.",
+    "- Answer in GitHub-flavored markdown: short paragraphs, headings, bullet lists and numbered lists. Never dump a wall of unstructured text.",
     "- Send/publish/delete/purchase/production changes need request_approval, submit_draft, or browser_click with consequential=true.",
     "- Prefer submit_draft before sending mail or messages so the user sees the text.",
     "- Hand work to the specialist who owns it via message_bot. One owner per stage. Never use another owner's bot.",
@@ -151,25 +158,19 @@ async function ensureAgent(bot: Bot) {
   mkdirSync(botWorkspace(bot.id), { recursive: true });
   const policy = toolPolicy(bot);
   const customTools = toolsFor(bot, (id, text, origin) => runBot(id, text, origin));
+  const mcpKey = mcpFingerprint();
   const localOpts = {
     apiKey: settings.apiKey,
     modelId: bot.modelId,
     fast: bot.fast,
     cwd: botWorkspace(bot.id),
     customTools,
-    settingSources: settings.useCursorMcp
-      ? (["user", "plugins"] as Array<"user" | "plugins">)
-      : undefined,
+    mcpServers: enabledMcpServers() as McpServers,
     ...policy,
   };
 
   const existing = sessions.get(bot.id);
-  if (
-    existing &&
-    existing.modelId === bot.modelId &&
-    existing.fast === bot.fast &&
-    existing.useCursorMcp === settings.useCursorMcp
-  ) {
+  if (existing && existing.modelId === bot.modelId && existing.fast === bot.fast && existing.mcpKey === mcpKey) {
     return existing.agent;
   }
   if (existing) {
@@ -190,7 +191,7 @@ async function ensureAgent(bot: Bot) {
         agent,
         modelId: bot.modelId,
         fast: bot.fast,
-        useCursorMcp: settings.useCursorMcp,
+        mcpKey,
       });
       return agent;
     } catch {
@@ -203,7 +204,7 @@ async function ensureAgent(bot: Bot) {
     agent,
     modelId: bot.modelId,
     fast: bot.fast,
-    useCursorMcp: settings.useCursorMcp,
+    mcpKey,
   });
   updateBot(bot.id, { cursorAgentId: agent.agentId ?? null });
   return agent;
@@ -266,32 +267,14 @@ async function streamRun(
           message?: { content?: Array<{ type?: string; text?: string; name?: string }> };
         };
         if (ev.type === "tool_call" && ev.name) {
-          setActivity(bot.id, ev.name.startsWith("browser_") ? "clicking" : "thinking", ev.name);
-          addMessage({
-            botId: bot.id,
-            groupId,
-            parentId,
-            role: "event",
-            content: `${ev.status === "completed" ? "готово" : "вызов"}: ${ev.name}`,
-            meta: { kind: "tool", name: ev.name, status: ev.status, args: ev.args },
-          });
+          setActivity(bot.id, activityFromTool(ev.name, { args: ev.args }));
         }
         if (ev.type === "assistant" && ev.message?.content) {
-          setActivity(bot.id, "thinking");
           for (const block of ev.message.content) {
             if (block.type === "text" && block.text) {
               assistant += block.text;
+              setActivity(bot.id, "answering");
               bus.emitEvent({ type: "delta", botId: bot.id, groupId, text: block.text });
-            }
-            if (block.type === "tool_use" && block.name) {
-              addMessage({
-                botId: bot.id,
-                groupId,
-                parentId,
-                role: "event",
-                content: `инструмент: ${block.name}`,
-                meta: { kind: "tool", name: block.name },
-              });
             }
           }
         }
@@ -303,6 +286,16 @@ async function streamRun(
     }
     const result = await run.wait();
     const status = result.status;
+    const counted =
+      tokensFromUsage(result.usage) ?? (await usageFromAgent(agent, result.id || run.id));
+    recordRunUsage({
+      botId: bot.id,
+      runId,
+      cursorRunId: run.id,
+      tokens: counted?.tokens,
+      inputTokens: counted?.inputTokens,
+      outputTokens: counted?.outputTokens,
+    });
     if (!assistant && result && "result" in result && result.result) {
       assistant = String(result.result);
     }
@@ -360,6 +353,8 @@ export function runBot(botId: string, text: string, origin?: RunOrigin): Promise
     const run = createRun(bot.id, bot.modelId);
     try {
       const agent = await ensureAgent(bot);
+      if (origin?.groupId) bindConversationAgent({ groupId: origin.groupId }, agent.agentId ?? null);
+      else bindConversationAgent({ botId: bot.id }, agent.agentId ?? null);
       const prompt = composePrompt(bot, text, origin);
       const out = await streamRun(bot, agent, prompt, run.id, origin, gen);
       setActivity(bot.id, "ready");
@@ -406,7 +401,9 @@ function extraPrompt(opts: MessageOpts | undefined, text: string): {
       mentions: resolved.botIds,
       everyone: resolved.everyone,
       parentId: opts?.parentId,
-      forceApproval: Boolean(opts?.forceApproval || skill?.requiresApproval),
+      forceApproval: Boolean(
+        getSettings().approvalPreset === "strict" && (opts?.forceApproval || skill?.requiresApproval),
+      ),
     },
   };
 }
@@ -467,7 +464,7 @@ export async function handleGroupMessage(
 
 export async function stopBot(botId: string): Promise<boolean> {
   writeAudit({ action: "stop", botId });
-  setActivity(botId, "ready", "остановлен");
+  setActivity(botId, "stopped");
   addMessage({
     botId,
     role: "event",
@@ -475,6 +472,17 @@ export async function stopBot(botId: string): Promise<boolean> {
     meta: { kind: "stop" },
   });
   return stopActivity(botId);
+}
+
+export async function dropBotSession(botId: string): Promise<void> {
+  const existing = sessions.get(botId);
+  sessions.delete(botId);
+  if (!existing) return;
+  try {
+    await existing.agent.close();
+  } catch {
+    /* ignore */
+  }
 }
 
 export async function disposeSessions(): Promise<void> {

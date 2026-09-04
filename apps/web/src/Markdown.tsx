@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 function inline(text: string): ReactNode[] {
   const parts: ReactNode[] = [];
@@ -27,59 +27,183 @@ function inline(text: string): ReactNode[] {
   return parts;
 }
 
-export function Markdown({ text }: { text: string }) {
+function withBreaks(text: string, key: string): ReactNode {
+  const lines = text.split("\n");
+  if (lines.length === 1) return inline(text);
+  const out: ReactNode[] = [];
+  lines.forEach((line, i) => {
+    if (i) out.push(<br key={`${key}-br-${i}`} />);
+    out.push(<span key={`${key}-ln-${i}`}>{inline(line)}</span>);
+  });
+  return out;
+}
+
+function isUl(line: string): boolean {
+  return /^[-*]\s+/.test(line);
+}
+
+function isOl(line: string): boolean {
+  return /^\d+\.\s+/.test(line);
+}
+
+function isHeading(line: string): number {
+  const m = /^(#{1,4})\s+/.exec(line);
+  return m ? m[1].length : 0;
+}
+
+function isTableRow(line: string): boolean {
+  return /^\s*\|.+\|\s*$/.test(line);
+}
+
+function isTableSep(line: string): boolean {
+  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+}
+
+function parseTable(rows: string[]): ReactNode {
+  const cells = rows
+    .filter((r) => !isTableSep(r))
+    .map((r) =>
+      r
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => c.trim()),
+    );
+  if (!cells.length) return null;
+  const head = cells[0];
+  const body = cells.slice(1);
+  return (
+    <table className="md-table">
+      <thead>
+        <tr>
+          {head.map((c, i) => (
+            <th key={i}>{inline(c)}</th>
+          ))}
+        </tr>
+      </thead>
+      {body.length > 0 && (
+        <tbody>
+          {body.map((row, ri) => (
+            <tr key={ri}>
+              {row.map((c, ci) => (
+                <td key={ci}>{inline(c)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      )}
+    </table>
+  );
+}
+
+function renderProse(block: string, keyPrefix: string): ReactNode[] {
+  const lines = block.replace(/\r\n/g, "\n").split("\n");
+  const out: ReactNode[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const t = lines[i].trimEnd();
+    if (!t.trim()) {
+      i += 1;
+      continue;
+    }
+    const heading = isHeading(t);
+    if (heading) {
+      const Tag = heading <= 2 ? "h3" : "h4";
+      out.push(
+        <Tag key={`${keyPrefix}-h-${i}`}>{inline(t.replace(/^#{1,4}\s+/, ""))}</Tag>,
+      );
+      i += 1;
+      continue;
+    }
+    if (isTableRow(t)) {
+      const rows: string[] = [];
+      const start = i;
+      while (i < lines.length && isTableRow(lines[i].trimEnd())) {
+        rows.push(lines[i].trimEnd());
+        i += 1;
+      }
+      out.push(
+        <div key={`${keyPrefix}-tbl-${start}`} className="md-table-wrap">
+          {parseTable(rows)}
+        </div>,
+      );
+      continue;
+    }
+    if (isUl(t)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && isUl(lines[i].trimEnd())) {
+        items.push(lines[i].trimEnd().replace(/^[-*]\s+/, ""));
+        i += 1;
+      }
+      out.push(
+        <ul key={`${keyPrefix}-ul-${start}`} className="md-list">
+          {items.map((item, li) => (
+            <li key={li}>{inline(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+    if (isOl(t)) {
+      const items: string[] = [];
+      const start = i;
+      while (i < lines.length && isOl(lines[i].trimEnd())) {
+        items.push(lines[i].trimEnd().replace(/^\d+\.\s+/, ""));
+        i += 1;
+      }
+      out.push(
+        <ol key={`${keyPrefix}-ol-${start}`} className="md-list">
+          {items.map((item, li) => (
+            <li key={li}>{inline(item)}</li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+    const para: string[] = [];
+    const start = i;
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !isHeading(lines[i].trimEnd()) &&
+      !isUl(lines[i].trimEnd()) &&
+      !isOl(lines[i].trimEnd()) &&
+      !isTableRow(lines[i].trimEnd())
+    ) {
+      para.push(lines[i].trimEnd());
+      i += 1;
+    }
+    if (!para.length) {
+      i += 1;
+      continue;
+    }
+    out.push(
+      <p key={`${keyPrefix}-p-${start}`} className="md-p">
+        {withBreaks(para.join("\n"), `${keyPrefix}-p-${start}`)}
+      </p>,
+    );
+  }
+  return out;
+}
+
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const blocks = text.split(/```/);
   const out: ReactNode[] = [];
   blocks.forEach((block, idx) => {
     if (idx % 2 === 1) {
       const nl = block.indexOf("\n");
+      const lang = nl >= 0 ? block.slice(0, nl).trim() : "";
       const code = nl >= 0 ? block.slice(nl + 1) : block;
       out.push(
-        <pre key={`c${idx}`} className="md-code">
+        <pre key={`c${idx}`} className="md-code" data-lang={lang || undefined}>
           <code>{code.replace(/\n$/, "")}</code>
         </pre>,
       );
       return;
     }
-    const lines = block.split("\n");
-    const acc: string[] = [];
-    const flush = (key: string) => {
-      if (!acc.length) return;
-      out.push(
-        <p key={key} className="md-p">
-          {inline(acc.join(" "))}
-        </p>,
-      );
-      acc.length = 0;
-    };
-    lines.forEach((line, li) => {
-      const t = line.trimEnd();
-      if (!t.trim()) {
-        flush(`${idx}-${li}-p`);
-        return;
-      }
-      if (t.startsWith("### ")) {
-        flush(`${idx}-${li}-f`);
-        out.push(<h4 key={`${idx}-${li}`}>{inline(t.slice(4))}</h4>);
-        return;
-      }
-      if (t.startsWith("## ") || t.startsWith("# ")) {
-        flush(`${idx}-${li}-f`);
-        out.push(<h3 key={`${idx}-${li}`}>{inline(t.replace(/^#+ /, ""))}</h3>);
-        return;
-      }
-      if (/^[-*]\s+/.test(t)) {
-        flush(`${idx}-${li}-f`);
-        out.push(
-          <li key={`${idx}-${li}`} className="md-li">
-            {inline(t.replace(/^[-*]\s+/, ""))}
-          </li>,
-        );
-        return;
-      }
-      acc.push(t);
-    });
-    flush(`${idx}-end`);
+    out.push(...renderProse(block, `b${idx}`));
   });
   return <div className="md">{out}</div>;
-}
+});

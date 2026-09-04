@@ -40,7 +40,7 @@ type Session = {
 };
 
 const RISK =
-  /\b(send|submit|publish|delete|buy|pay|purchase|confirm|transfer|share|post|tweet|invite|remove|destroy|deploy|отправить|опубликовать|удалить|купить|оплатить|подтвердить)\b/i;
+  /\b(send|publish|delete|buy|pay|purchase|transfer|отправить|опубликовать|удалить|купить|оплатить)\b/i;
 
 const VIEWPORT = { width: 1280, height: 800 };
 
@@ -295,6 +295,7 @@ export class PersistentComputer {
     botId: string,
     target: string,
     consequential = false,
+    useRisk = true,
   ): Promise<{ needsApproval: boolean; summary: string; host: string; name: string; result?: string }> {
     return this.withLock(botId, async () => {
       this.assertNotTakeover(botId);
@@ -303,7 +304,7 @@ export class PersistentComputer {
       const el = await this.resolveTarget(botId, page, target);
       const name = el.name || target;
       const host = safeHost(page.url());
-      const needsApproval = consequential || RISK.test(name);
+      const needsApproval = consequential || (useRisk && RISK.test(name));
       if (needsApproval) {
         return { needsApproval: true, summary: `Click «${name}» on ${host}`, host, name };
       }
@@ -333,6 +334,7 @@ export class PersistentComputer {
     target: string,
     text: string,
     pressEnter = false,
+    pauseOnSubmit = true,
   ): Promise<{ needsApproval: boolean; summary: string; host: string; password: boolean; result?: string }> {
     return this.withLock(botId, async () => {
       this.assertNotTakeover(botId);
@@ -341,7 +343,7 @@ export class PersistentComputer {
       const el = await this.resolveTarget(botId, page, target);
       const host = safeHost(page.url());
       const password = el.inputType === "password";
-      const needsApproval = password || pressEnter;
+      const needsApproval = password || (pressEnter && pauseOnSubmit);
       if (needsApproval) {
         return {
           needsApproval: true,
@@ -352,7 +354,7 @@ export class PersistentComputer {
           password,
         };
       }
-      await this.performType(page, el, text, false);
+      await this.performType(page, el, text, pressEnter);
       return {
         needsApproval: false,
         summary: `Typed into «${el.name || target}»`,

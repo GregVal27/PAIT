@@ -146,33 +146,37 @@ export function toggleReaction(messageId: string, emoji: string): string[] | und
 }
 
 export function lastTranscript(botId: string, groupId?: string | null, limit = 12): ChatMessage[] {
+  const convId = groupId ? openConversation({ groupId }).id : openConversation({ botId }).id;
   const rows = (
     groupId
       ? db
           .prepare(
-            "SELECT * FROM messages WHERE group_id = ? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM messages WHERE group_id = ? AND conversation_id = ? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT ?",
           )
-          .all(groupId, limit)
+          .all(groupId, convId, limit)
       : db
           .prepare(
-            "SELECT * FROM messages WHERE bot_id = ? AND (group_id IS NULL OR group_id = '') AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM messages WHERE bot_id = ? AND (group_id IS NULL OR group_id = '') AND conversation_id = ? AND role IN ('user','assistant') ORDER BY created_at DESC LIMIT ?",
           )
-          .all(botId, limit)
+          .all(botId, convId, limit)
   ) as Record<string, unknown>[];
   return withReactions(rows).reverse();
 }
 
 export function formatReactionHints(botId: string, groupId?: string | null): string {
+  const convId = groupId ? openConversation({ groupId }).id : openConversation({ botId }).id;
   const rows = (
     groupId
       ? db
-          .prepare("SELECT * FROM messages WHERE group_id = ? ORDER BY created_at DESC LIMIT 30")
-          .all(groupId)
+          .prepare(
+            "SELECT * FROM messages WHERE group_id = ? AND conversation_id = ? ORDER BY created_at DESC LIMIT 30",
+          )
+          .all(groupId, convId)
       : db
           .prepare(
-            "SELECT * FROM messages WHERE bot_id = ? AND (group_id IS NULL OR group_id = '') ORDER BY created_at DESC LIMIT 30",
+            "SELECT * FROM messages WHERE bot_id = ? AND (group_id IS NULL OR group_id = '') AND conversation_id = ? ORDER BY created_at DESC LIMIT 30",
           )
-          .all(botId)
+          .all(botId, convId)
   ) as Record<string, unknown>[];
   const msgs = withReactions(rows).filter((m) => m.reactions.length);
   if (!msgs.length) return "";

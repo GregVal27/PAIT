@@ -10,6 +10,7 @@ import type {
   ComputerInput,
   ComputerInputResult,
   ComputerStatus,
+  Conversation,
   CursorStatus,
   Group,
   McpServer,
@@ -20,6 +21,7 @@ import type {
   SessionInfo,
   Skill,
   Task,
+  UsageSnapshot,
 } from "./types";
 
 export class AuthError extends Error {
@@ -71,7 +73,7 @@ export const api = {
     ),
   logout: () => json<{ ok: boolean }>(req("/api/session/logout", { method: "POST" })),
   settings: () => json<PublicSettings>(req("/api/settings")),
-  saveSettings: (body: Partial<PublicSettings> & { apiKey?: string; telegramBotToken?: string }) =>
+  saveSettings: (body: Partial<PublicSettings> & { apiKey?: string; telegramBotToken?: string; approvalPreset?: PublicSettings["approvalPreset"] }) =>
     json<PublicSettings>(
       req("/api/settings", {
         method: "PUT",
@@ -96,12 +98,28 @@ export const api = {
     ),
   deleteBot: (id: string) => json<{ ok: boolean }>(req(`/api/bots/${id}`, { method: "DELETE" })),
   stopBot: (id: string) => json<{ ok: boolean }>(req(`/api/bots/${id}/stop`, { method: "POST" })),
-  messages: (botId: string) => json<{ messages: ChatMessage[] }>(req(`/api/bots/${botId}/messages`)),
+  messages: (botId: string, conversationId?: string) =>
+    json<{ messages: ChatMessage[] }>(
+      req(`/api/bots/${botId}/messages${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`),
+    ),
+  conversations: (kind: "bot" | "group", id: string) =>
+    json<{ open: Conversation; archived: Conversation[] }>(
+      req(kind === "bot" ? `/api/bots/${id}/conversations` : `/api/groups/${id}/conversations`),
+    ),
   newChat: (kind: "bot" | "group", id: string) =>
-    json<{ conversation: { id: string } }>(
+    json<{ conversation: Conversation }>(
       req(kind === "bot" ? `/api/bots/${id}/conversations` : `/api/groups/${id}/conversations`, {
         method: "POST",
       }),
+    ),
+  openChat: (kind: "bot" | "group", id: string, conversationId: string) =>
+    json<{ conversation: Conversation }>(
+      req(
+        kind === "bot"
+          ? `/api/bots/${id}/conversations/${conversationId}/open`
+          : `/api/groups/${id}/conversations/${conversationId}/open`,
+        { method: "POST" },
+      ),
     ),
   send: (
     botId: string,
@@ -120,8 +138,12 @@ export const api = {
     json<{ group: Group }>(
       req("/api/groups", { method: "POST", headers: headers(), body: JSON.stringify(body) }),
     ),
-  groupMessages: (groupId: string) =>
-    json<{ messages: ChatMessage[] }>(req(`/api/groups/${groupId}/messages`)),
+  groupMessages: (groupId: string, conversationId?: string) =>
+    json<{ messages: ChatMessage[] }>(
+      req(
+        `/api/groups/${groupId}/messages${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`,
+      ),
+    ),
   sendGroup: (
     groupId: string,
     text: string,
@@ -192,7 +214,7 @@ export const api = {
       req("/api/computer/input", { method: "POST", headers: headers(), body: JSON.stringify(body) }),
     ),
   takeover: (botId: string, reason: string) =>
-    json<{ ok: boolean }>(
+    json<{ ok: boolean; status?: ComputerStatus }>(
       req("/api/computer/takeover", {
         method: "POST",
         headers: headers(),
@@ -208,7 +230,21 @@ export const api = {
       }),
     ),
   composer: () => json<ComposerDirectory>(req("/api/composer")),
-  mcp: () => json<{ useCursorMcp: boolean; servers: McpServer[]; hint: string }>(req("/api/mcp")),
+  mcp: () => json<{ servers: McpServer[]; hint: string }>(req("/api/mcp")),
+  setMcpEnabled: (name: string, enabled: boolean) =>
+    json<{ server: McpServer }>(
+      req(`/api/mcp/${encodeURIComponent(name)}`, {
+        method: "PUT",
+        headers: headers(),
+        body: JSON.stringify({ enabled }),
+      }),
+    ),
+  addMcp: (body: { name: string; command?: string; args?: string; url?: string }) =>
+    json<{ server: McpServer }>(
+      req("/api/mcp", { method: "POST", headers: headers(), body: JSON.stringify(body) }),
+    ),
+  deleteMcp: (name: string) =>
+    json<{ ok: boolean }>(req(`/api/mcp/${encodeURIComponent(name)}`, { method: "DELETE" })),
   skills: () => json<{ skills: Skill[] }>(req("/api/skills")),
   createSkill: (body: { name: string; body: string; requiresApproval?: boolean }) =>
     json<{ skill: Skill }>(
@@ -257,7 +293,8 @@ export const api = {
     ),
   deleteRule: (id: string) => json<{ ok: boolean }>(req(`/api/rules/${id}`, { method: "DELETE" })),
   activity: () => json<{ activity: BotActivity[] }>(req("/api/activity")),
-  usage: () => json<{ user: number; limitUser: number; limitBot: number }>(req("/api/usage")),
+  usage: (range?: UsageSnapshot["range"]) =>
+    json<UsageSnapshot>(req(`/api/usage${range ? `?range=${range}` : ""}`)),
   audit: () => json<{ entries: AuditEntry[] }>(req("/api/audit")),
   tasks: (q: { botId?: string; groupId?: string }) => {
     const p = new URLSearchParams();

@@ -2,7 +2,7 @@ import type { CustomTools } from "@pait/cursor-bridge";
 import { spawnCloudAgent, errorMessage } from "@pait/cursor-bridge";
 import { listBots, getBot } from "./bots.ts";
 import { addMessage } from "./messages.ts";
-import { getSettings } from "./settings.ts";
+import { getSettings, strictApprovals } from "./settings.ts";
 import { approvals, computer } from "./context.ts";
 import { bus } from "./bus.ts";
 import { runOrigin } from "./run-context.ts";
@@ -133,7 +133,7 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
         const action = String(args.action ?? "action");
         const summary = String(args.summary ?? "");
         const details = args.details != null ? String(args.details) : undefined;
-        setActivity(bot.id, "waiting", summary);
+        setActivity(bot.id, "waiting_ok", summary);
         const decision = await approvals.request({
           botId: bot.id,
           action,
@@ -161,7 +161,7 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
       async execute(args) {
         const reason = String(args.reason ?? "Need you to complete a sensitive step");
         const url = args.url != null ? String(args.url) : undefined;
-        setActivity(bot.id, "waiting", reason);
+        setActivity(bot.id, "waiting_you", reason);
         bus.emitEvent({
           type: "computer",
           status: { takeover: true, takeoverBotId: bot.id, takeoverReason: reason },
@@ -190,7 +190,7 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
         const summary = String(args.summary ?? "Черновик");
         const draft = String(args.draft ?? "");
         const to = args.to != null ? String(args.to) : undefined;
-        setActivity(bot.id, "waiting", summary);
+        setActivity(bot.id, "waiting_ok", summary);
         const decision = await approvals.request({
           botId: bot.id,
           action: "send_draft",
@@ -236,14 +236,20 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
         if (!settings.apiKey) {
           return "No Cursor API key. Ask the user to sign in under Settings.";
         }
-        if (approvals.isRequired("spawn_cloud_agent")) {
+        setActivity(bot.id, "cloud", url);
+        if (strictApprovals() || approvals.isRequired("spawn_cloud_agent")) {
+          setActivity(bot.id, "waiting_ok", `Cloud Agent · ${url}`);
           const decision = await approvals.request({
             botId: bot.id,
             action: "spawn_cloud_agent",
             summary: `Spawn Cloud Agent on ${url}`,
             payload: { repoUrl: url, prompt: prompt.slice(0, 400) },
           });
-          if (decision === "deny") return "DENIED. Do not spawn a Cloud Agent.";
+          if (decision === "deny") {
+            setActivity(bot.id, "thinking");
+            return "DENIED. Do not spawn a Cloud Agent.";
+          }
+          setActivity(bot.id, "cloud", url);
         }
         try {
           const result = await spawnCloudAgent({
@@ -286,7 +292,7 @@ function browserTools(bot: Bot): CustomTools {
       },
       async execute(args) {
         const url = String(args.url ?? "");
-        setActivity(bot.id, "clicking", url);
+        setActivity(bot.id, "browser_open", url);
         const snap = await computer.navigate(bot.id, url);
         bus.emitEvent({ type: "computer", status: await computer.liveStatus(bot.id) });
         return snap;
@@ -296,6 +302,7 @@ function browserTools(bot: Bot): CustomTools {
       description: "Read the current page: URL, title, and numbered interactive controls.",
       async execute() {
         const snap = await computer.snapshot(bot.id);
+        setActivity(bot.id, "browser_search");
         bus.emitEvent({ type: "computer", status: await computer.liveStatus(bot.id) });
         return snap;
       },
@@ -315,15 +322,16 @@ function browserTools(bot: Bot): CustomTools {
         const target = String(args.target ?? "");
         const consequential = args.consequential === true;
         const hostGuess = hostFromUrl((await computer.liveStatus(bot.id)).url);
-        setActivity(bot.id, "clicking", target);
-        const force = Boolean(runOrigin.get(bot.id)?.forceApproval);
+        setActivity(bot.id, "browser_click", target);
+        const force = strictApprovals() && Boolean(runOrigin.get(bot.id)?.forceApproval);
         const probe = await computer.click(
           bot.id,
           target,
           Boolean(consequential) || force || approvals.isRequired("browser_click", hostGuess),
+          strictApprovals(),
         );
         if (probe.needsApproval || force || approvals.isRequired("browser_click", probe.host)) {
-          setActivity(bot.id, "waiting", probe.summary);
+          setActivity(bot.id, "waiting_ok", probe.summary);
           const decision = await approvals.request({
             botId: bot.id,
             action: "browser_click",
@@ -335,7 +343,7 @@ function browserTools(bot: Bot): CustomTools {
           if (decision === "deny") return "DENIED. Do not click this control.";
           const result = await computer.confirmClick(bot.id, target);
           bus.emitEvent({ type: "computer", status: await computer.liveStatus(bot.id) });
-          setActivity(bot.id, "clicking");
+          setActivity(bot.id, "browser_click");
           return result;
         }
         bus.emitEvent({ type: "computer", status: await computer.liveStatus(bot.id) });
@@ -344,7 +352,7 @@ function browserTools(bot: Bot): CustomTools {
     },
     browser_type: {
       description:
-        "Type into a control by snapshot [ref] or name. Never type passwords — use request_takeover. pressEnter submits and requires approval.",
+        "Type into a control by snapshot [ref] or name. Never type passwords — use request_takeover. pressEnter submits a form or search.",
       inputSchema: {
         type: "object",
         properties: {
@@ -358,13 +366,15 @@ function browserTools(bot: Bot): CustomTools {
         const target = String(args.target ?? "");
         const text = String(args.text ?? "");
         const pressEnter = args.pressEnter === true;
-        setActivity(bot.id, "clicking", target);
-        const force = Boolean(runOrigin.get(bot.id)?.forceApproval);
-        const probe = await computer.type(bot.id, target, text, Boolean(pressEnter) || force);
+        setActivity(bot.id, "browser_type", target);
+        const force = strictApprovals() && Boolean(runOrigin.get(bot.id)?.forceApproval);
+        const pauseOnSubmit = strictApprovals() || force || approvals.isRequired("browser_submit");
+        const probe = await computer.type(bot.id, target, text, Boolean(pressEnter), pauseOnSubmit);
         if (probe.password) {
           return "Refused: password field. Call request_takeover so the user types the secret themselves.";
         }
         if (probe.needsApproval || (pressEnter && approvals.isRequired("browser_submit", probe.host))) {
+          setActivity(bot.id, "waiting_ok", probe.summary);
           const decision = await approvals.request({
             botId: bot.id,
             action: "browser_submit",

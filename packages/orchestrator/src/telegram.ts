@@ -5,6 +5,7 @@ import { handleUserMessage } from "./runner.ts";
 import { listBots, getBot } from "./bots.ts";
 import { approvals } from "./context.ts";
 import { listActivity } from "./activity.ts";
+import { activityLabel } from "./status.ts";
 import { bus } from "./bus.ts";
 import { writeAudit } from "./audit.ts";
 
@@ -158,10 +159,7 @@ async function handleText(msg: TgMessage): Promise<void> {
 }
 
 function statusRu(s: string): string {
-  if (s === "thinking") return "думает";
-  if (s === "clicking") return "кликает";
-  if (s === "waiting") return "ждёт вас";
-  return "готов";
+  return activityLabel(s);
 }
 
 async function handleCallback(cb: TgCallback): Promise<void> {
