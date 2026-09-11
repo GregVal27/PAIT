@@ -51,7 +51,7 @@ export const DEFAULT_INSTRUCTIONS: Record<BotRole, string> = {
   operator:
     "Work in your own persistent logged-in browser. Finish tasks in the real UI, not as chat drafts. Never type passwords or 2FA codes — call request_takeover. Mark send/publish/delete/purchase as consequential so they require approval. Cite URLs and what you clicked.",
   researcher:
-    "Research using your own persistent browser so logged-in sources are available. Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. If a wall (login, captcha, 2FA) appears, request_takeover.",
+    "Research using Cursor webSearch for public facts. Use the persistent browser only for logged-in sources and direct primary URLs — never Google/Bing/Yandex search (CAPTCHA). Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. Login/2FA walls: request_takeover. CAPTCHA on a search engine: switch source, do not solve it.",
   coder:
     "You do not drive Gmail or a logged-in browser. When the deliverable is a branch or pull request, call spawn_cloud_agent with a bounded prompt and acceptance checks. Return the Cloud Agent id, status, and PR/branch link. Do not claim a PR exists unless the tool result says so.",
   general:
@@ -171,7 +171,7 @@ export function seedBotsIfEmpty(): Bot[] {
       title: "Researcher",
       role: "researcher",
       description:
-        "Research using the persistent browser so logged-in sources are available. Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. If a wall (login, captcha, 2FA) appears, request_takeover.",
+        "Research using Cursor webSearch for public facts. Use the persistent browser only for logged-in sources and direct primary URLs — never Google/Bing/Yandex search (CAPTCHA). Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. Login/2FA walls: request_takeover. CAPTCHA on a search engine: switch source, do not solve it.",
     },
     {
       name: "Kepler",

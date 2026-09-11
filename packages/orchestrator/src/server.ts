@@ -64,6 +64,7 @@ import {
   getConversation,
   startNewChat,
   backfillConversations,
+  updateConversation,
 } from "./conversations.ts";
 import { listTasks, createTask, updateTask } from "./tasks.ts";
 import { listArtifacts, artifactAbs } from "./artifacts.ts";
@@ -389,6 +390,26 @@ app.post("/api/bots/:id/conversations/:convId/open", async (req, res) => {
   }
 });
 
+app.patch("/api/bots/:id/conversations/:convId", (req, res) => {
+  if (!botVisible(getBot(req.params.id))) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const existing = getConversation(req.params.convId);
+  if (!existing || existing.botId !== req.params.id || existing.groupId) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const body = (req.body ?? {}) as { replyStyle?: string; title?: string };
+  const replyStyle = body.replyStyle === "brief" || body.replyStyle === "full" ? body.replyStyle : undefined;
+  const conversation = updateConversation(existing.id, { replyStyle, title: body.title });
+  if (!conversation) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  res.json({ conversation });
+});
+
 app.post("/api/bots/:id/messages", async (req, res) => {
   const body = (req.body ?? {}) as MessageOpts & { text?: string };
   const text = String(body.text ?? "").trim();
@@ -488,6 +509,26 @@ app.post("/api/groups/:id/conversations/:convId/open", (req, res) => {
   } catch (err) {
     res.status(400).json({ error: errorMessage(err) });
   }
+});
+
+app.patch("/api/groups/:id/conversations/:convId", (req, res) => {
+  if (!getGroup(req.params.id)) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const existing = getConversation(req.params.convId);
+  if (!existing || existing.groupId !== req.params.id) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  const body = (req.body ?? {}) as { replyStyle?: string; title?: string };
+  const replyStyle = body.replyStyle === "brief" || body.replyStyle === "full" ? body.replyStyle : undefined;
+  const conversation = updateConversation(existing.id, { replyStyle, title: body.title });
+  if (!conversation) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  res.json({ conversation });
 });
 
 app.post("/api/groups/:id/messages", async (req, res) => {
@@ -1108,7 +1149,7 @@ app.get("/api/events", (req, res) => {
 const server = app.listen(PORT, BIND, () => {
   console.log(`PAIT server http://127.0.0.1:${PORT} bind=${BIND}`);
   if (BIND !== "127.0.0.1") {
-    console.log("LAN/Tailscale: откройте UI хоста (Vite :5173) и войдите. Без пароля API молчит.");
+    console.log("LAN: откройте UI хоста (Vite :5173) и войдите. Без пароля API молчит.");
   }
   startTelegram();
 });

@@ -430,18 +430,23 @@ export function SettingsModal({
         <CheckRow
           checked={listenLan}
           onChange={setListenLan}
-          label="Слушать LAN / Tailscale, не только этот компьютер"
-          hint="Оркестратор слушает 0.0.0.0. Нужен перезапуск scripts/dev.ps1."
+          label="Слушать сеть, не только этот компьютер"
+          hint="Оркестратор слушает 0.0.0.0. Нужен перезапуск scripts/dev.ps1. Нужно для LAN и для любого туннеля на этот ПК."
         />
         <div className="field">
           <label>Публичный URL дашборда (кнопка в Telegram)</label>
-          <input value={publicUrl} onChange={(e) => setPublicUrl(e.target.value)} placeholder="http://192.168.x.x:5173" />
+          <input
+            value={publicUrl}
+            onChange={(e) => setPublicUrl(e.target.value)}
+            placeholder="http://192.168.x.x:5173 или https://pait.example.com"
+          />
         </div>
         <p className="muted access-note">
-          С другого ПК в той же сети: <code>http://192.168.x.x:5173</code> (IP этого хоста). В брандмауэре
-          Windows откройте входящие TCP 5173 и 8787. Через интернет удобнее Tailscale, без проброса портов
-          в роутер. Не копируйте папку проекта и профили Chrome на второй ПК — будет два Веги в одном
-          ящике.
+          В одной Wi‑Fi: <code>http://IPv4-хоста:5173</code>. Брандмауэр — входящие TCP 5173 и 8787.
+          Через интернет не пробрасывайте эти порты на роутер и не копируйте папку проекта на второй ПК.
+          Tailscale из РФ часто недоступен. Вместо него: Cloudflare Tunnel; либо VPS + обратный туннель
+          (SSH / rathole) с TLS; либо AmneziaWG на своём VPS — тогда снова как LAN. 2FA и headed-окно
+          открываются на хосте, не на удалённом экране. Подробности в docs/USER.md.
         </p>
         <div className="field">
           <label>Токен Telegram-бота</label>

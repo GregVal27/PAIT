@@ -12,6 +12,8 @@ export type Bot = {
   ownerId?: string | null;
 };
 
+export type ReplyStyle = "brief" | "full";
+
 export type Conversation = {
   id: string;
   botId: string | null;
@@ -19,6 +21,7 @@ export type Conversation = {
   title: string;
   archived: boolean;
   cursorAgentId?: string | null;
+  replyStyle?: ReplyStyle;
   createdAt: number;
 };
 

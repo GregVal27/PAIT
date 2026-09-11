@@ -21,8 +21,10 @@ PAIT (Personal AI Team) — именованные боты на токене Cu
 
 Первый вход: задайте пароль оператора, в настройках — ключ Cursor (или «Войти через Cursor»). Токены списываются с этого аккаунта: [cursor.com/dashboard](https://cursor.com/dashboard).
 
-## С другого компьютера в LAN
+## С другого компьютера
 
-Узнайте IPv4 хоста (`ipconfig`). Откройте `http://192.168.x.x:5173`. В брандмауэре Windows — входящие TCP **5173** и **8787**. Через интернет удобнее Tailscale, без проброса портов в роутер.
+В одной сети: IPv4 хоста (`ipconfig`) → `http://192.168.x.x:5173`. Брандмауэр: входящие TCP **5173** и **8787**.
+
+Через интернет Tailscale из РФ часто не работает. Не пробрасывайте порты на роутер. Практичные пути: **Cloudflare Tunnel**, **VPS + обратный туннель** (SSH/`rathole`) или **AmneziaWG** на своём VPS — подробно в [docs/USER.md](docs/USER.md#telegram-и-доступ-с-другого-пк).
 
 Подробности: [docs/USER.md](docs/USER.md), устройство: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

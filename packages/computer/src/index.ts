@@ -44,6 +44,81 @@ const RISK =
 
 const VIEWPORT = { width: 1280, height: 800 };
 
+const SEARCH_TRAP_MESSAGE = [
+  "SEARCH_ENGINE_BLOCKED: do not open Google, Bing, or Yandex search in this browser.",
+  "Automated Chromium is served a CAPTCHA; PAIT will not solve it.",
+  "Use the webSearch tool for public web facts, or navigate to a primary URL (wikipedia.org, store.steampowered.com, official docs).",
+  "Call request_takeover only if the user must pass a challenge on a logged-in site they care about.",
+].join(" ");
+
+const CHALLENGE_RE =
+  /recaptcha|h-?captcha|cf-challenge|unusual traffic|are you a robot|verify you are human|i['’]m not a robot|не робот|smarttoken|showcaptcha|enable javascript and cookies to continue/i;
+
+export function searchEngineBlocked(url: string): string | undefined {
+  try {
+    const u = new URL(url.includes("://") ? url : `https://${url}`);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    const path = u.pathname.toLowerCase();
+    const google =
+      host === "google.com" ||
+      host.endsWith(".google.com") ||
+      /^google\.[a-z.]+$/.test(host) ||
+      host.startsWith("ipv4.google.");
+    const bing = host === "bing.com" || host.endsWith(".bing.com");
+    const yandex = host === "yandex.ru" || host.endsWith(".yandex.ru") || host.startsWith("yandex.");
+    if (google && (path.startsWith("/search") || path.startsWith("/sorry") || u.searchParams.has("q"))) {
+      return SEARCH_TRAP_MESSAGE;
+    }
+    if (bing && path.startsWith("/search")) return SEARCH_TRAP_MESSAGE;
+    if (yandex && (path.startsWith("/search") || path.includes("captcha"))) return SEARCH_TRAP_MESSAGE;
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+async function challengeNote(page: Page): Promise<string | undefined> {
+  const blocked = searchEngineBlocked(page.url());
+  if (blocked) return blocked;
+  try {
+    const hint = await page.evaluate(`(() => {
+      const text = (document.title + " " + (document.body?.innerText || "")).slice(0, 2500);
+      const frames = [...document.querySelectorAll("iframe")].map((f) => f.src || f.title || "").join(" ");
+      return text + " " + frames;
+    })()`);
+    if (typeof hint === "string" && CHALLENGE_RE.test(hint)) {
+      return [
+        "CHALLENGE: CAPTCHA or bot-check on this page. Do not solve it and do not retry.",
+        "Use the webSearch tool or a different primary URL.",
+        "Call request_takeover only if the user must pass this wall on a logged-in site.",
+      ].join(" ");
+    }
+  } catch {
+    /* ignore */
+  }
+  return undefined;
+}
+
+function delay(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function restorableUrls(pages: Page[]): string[] {
+  const urls: string[] = [];
+  for (const page of pages) {
+    if (page.isClosed()) continue;
+    try {
+      const url = page.url();
+      if (!url || url === "about:blank") continue;
+      if (url.startsWith("chrome://") || url.startsWith("devtools://") || url.startsWith("chrome-error://")) continue;
+      urls.push(url);
+    } catch {
+      /* ignore */
+    }
+  }
+  return urls;
+}
+
 const SNAPSHOT_SCRIPT = `(() => {
   const roleOf = (el) => {
     const role = el.getAttribute("role");
@@ -118,11 +193,16 @@ export class PersistentComputer {
   async ensureHeaded(botId: string): Promise<void> {
     this.headed.add(botId);
     const existing = this.sessions.get(botId);
-    if (existing && !existing.headed && !existing.page.isClosed()) {
-      await existing.context.close().catch(() => undefined);
+    if (existing?.headed && !existing.page.isClosed()) return;
+    const urls = existing ? restorableUrls(existing.context.pages()) : [];
+    if (existing) {
       this.sessions.delete(botId);
+      await existing.context.close().catch(() => undefined);
+      await delay(400);
     }
-    await this.sessionFor(botId);
+    const session = await this.sessionFor(botId);
+    await delay(400);
+    await this.restoreSessionUrls(session, urls);
   }
 
   beginUserControl(botId: string, reason: string): void {
@@ -270,16 +350,21 @@ export class PersistentComputer {
   async goto(botId: string, url: string): Promise<ComputerStatus> {
     const session = await this.sessionFor(botId);
     const target = url.includes("://") ? url : `https://${url}`;
+    if (searchEngineBlocked(target)) {
+      return this.liveStatus(botId);
+    }
     await session.page.goto(target, { waitUntil: "domcontentloaded", timeout: 30000 });
     return this.liveStatus(botId);
   }
 
   async navigate(botId: string, url: string): Promise<string> {
+    const blocked = searchEngineBlocked(url);
+    if (blocked) return blocked;
     return this.withLock(botId, async () => {
       this.assertNotTakeover(botId);
       const session = await this.sessionFor(botId);
       await session.page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
-      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+      return await this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page), session.page);
     });
   }
 
@@ -287,7 +372,7 @@ export class PersistentComputer {
     return this.withLock(botId, async () => {
       this.assertNotTakeover(botId);
       const session = await this.sessionFor(botId);
-      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+      return await this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page), session.page);
     });
   }
 
@@ -314,7 +399,7 @@ export class PersistentComputer {
         summary: `Clicked «${name}»`,
         host,
         name,
-        result: this.formatSnapshot(botId, await this.captureSnapshot(botId, page)),
+        result: await this.formatSnapshot(botId, await this.captureSnapshot(botId, page), page),
       };
     });
   }
@@ -325,7 +410,7 @@ export class PersistentComputer {
       const session = await this.sessionFor(botId);
       const el = await this.resolveTarget(botId, session.page, target);
       await this.performClick(session.page, el);
-      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+      return await this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page), session.page);
     });
   }
 
@@ -360,7 +445,7 @@ export class PersistentComputer {
         summary: `Typed into «${el.name || target}»`,
         host,
         password: false,
-        result: this.formatSnapshot(botId, await this.captureSnapshot(botId, page)),
+        result: await this.formatSnapshot(botId, await this.captureSnapshot(botId, page), page),
       };
     });
   }
@@ -381,7 +466,7 @@ export class PersistentComputer {
         );
       }
       await this.performType(session.page, el, text, pressEnter);
-      return this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page));
+      return await this.formatSnapshot(botId, await this.captureSnapshot(botId, session.page), session.page);
     });
   }
 
@@ -463,17 +548,68 @@ export class PersistentComputer {
     const dir = path.join(this.userDataDir, botId);
     await mkdir(dir, { recursive: true });
     const headed = this.headed.has(botId);
-    const context = await chromium.launchPersistentContext(dir, {
-      headless: !headed,
-      viewport: VIEWPORT,
-      ignoreHTTPSErrors: true,
-      args: ["--disable-blink-features=AutomationControlled"],
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        const context = await chromium.launchPersistentContext(dir, {
+          headless: !headed,
+          viewport: VIEWPORT,
+          ignoreHTTPSErrors: true,
+          args: ["--disable-blink-features=AutomationControlled"],
+        });
+        const page = context.pages().find((p) => !p.isClosed()) ?? (await context.newPage());
+        const session: Session = { botId, context, page, headed };
+        context.on("close", () => this.sessions.delete(botId));
+        this.watchPage(botId, page);
+        return session;
+      } catch (err) {
+        lastErr = err;
+        await delay(350 * (attempt + 1));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? "Failed to launch browser"));
+  }
+
+  private watchPage(botId: string, page: Page): void {
+    page.on("close", () => {
+      const current = this.sessions.get(botId);
+      if (!current || current.page !== page) return;
+      const next = current.context.pages().find((p) => !p.isClosed() && p !== page);
+      if (next) {
+        current.page = next;
+        this.watchPage(botId, next);
+      } else {
+        this.sessions.delete(botId);
+      }
     });
-    const page = context.pages()[0] ?? (await context.newPage());
-    const session: Session = { botId, context, page, headed };
-    context.on("close", () => this.sessions.delete(botId));
-    page.on("close", () => this.sessions.delete(botId));
-    return session;
+  }
+
+  private async restoreSessionUrls(session: Session, urls: string[]): Promise<void> {
+    if (!urls.length) return;
+    const openPages = () => session.context.pages().filter((p) => !p.isClosed());
+    const find = (url: string) => openPages().find((p) => p.url() === url);
+    let first = find(urls[0]);
+    if (!first) {
+      const blank =
+        openPages().find((p) => {
+          try {
+            const url = p.url();
+            return !url || url === "about:blank";
+          } catch {
+            return false;
+          }
+        }) ?? session.page;
+      await blank.goto(urls[0], { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => undefined);
+      first = blank;
+    }
+    if (first) session.page = first;
+    for (const extra of urls.slice(1)) {
+      if (find(extra)) continue;
+      const page = await session.context.newPage().catch(() => undefined);
+      if (!page) continue;
+      await page.goto(extra, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => undefined);
+      this.watchPage(session.botId, page);
+    }
   }
 
   private async withLock<T>(botId: string, fn: () => Promise<T>): Promise<T> {
@@ -516,8 +652,10 @@ export class PersistentComputer {
     return { url: raw.url, title: raw.title, elements };
   }
 
-  private formatSnapshot(botId: string, snap: PageSnapshot): string {
+  private async formatSnapshot(botId: string, snap: PageSnapshot, page?: Page): Promise<string> {
+    const note = page ? await challengeNote(page) : searchEngineBlocked(snap.url);
     const lines = [
+      ...(note ? [note, ""] : []),
       `url: ${snap.url}`,
       `title: ${snap.title}`,
       "visible controls:",

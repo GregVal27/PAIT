@@ -24,7 +24,7 @@ import { formatSkillBody, formatSkills, getSkill } from "./skills.ts";
 import { resolveMentions, type MessageOpts } from "./mentions.ts";
 import { runOrigin, type RunOrigin } from "./run-context.ts";
 import { formatOpenTasks } from "./tasks.ts";
-import { bindConversationAgent } from "./conversations.ts";
+import { bindConversationAgent, openConversation } from "./conversations.ts";
 import { assertBudget, recordRunUsage } from "./budget.ts";
 import { enabledMcpServers, mcpFingerprint } from "./mcp.ts";
 import { activityFromTool } from "./status.ts";
@@ -44,6 +44,7 @@ type AgentHandle = {
   modelId: string;
   fast: boolean;
   mcpKey: string;
+  policyKey: string;
 };
 
 const sessions = new Map<string, AgentHandle>();
@@ -103,6 +104,18 @@ function composePrompt(bot: Bot, text: string, origin?: RunOrigin): string {
           return parent ? `This is a reply to: ${parent.role}: ${parent.content.slice(0, 800)}` : "";
         })()
       : "";
+  const conv = origin?.groupId
+    ? openConversation({ groupId: origin.groupId })
+    : openConversation({ botId: bot.id });
+  const replyStyleBlock =
+    conv.replyStyle === "brief"
+      ? [
+          "Reply style for THIS chat: BRIEF.",
+          "Default length: 3–8 sentences or at most 8 short bullets.",
+          "No long reports, no extra sections, no repeated caveats, no large tables unless the user explicitly asked.",
+          "End with at most one next question or next step.",
+        ].join(" ")
+      : "Reply style for THIS chat: FULL. Structured reports, headings and tables are allowed when they help. Still prefer scannable markdown over a wall of text.";
   return [
     "You are a named teammate in PAIT, a personal AI team running on this user's machine.",
     `Identity: ${bot.name} — ${bot.title} (role: ${bot.role}).`,
@@ -131,13 +144,16 @@ function composePrompt(bot: Bot, text: string, origin?: RunOrigin): string {
     everyoneLine,
     mentionLine,
     threadBlock,
+    replyStyleBlock,
     "Hard rules:",
     "- Do not ask the user to paste passwords, 2FA codes, or payment details in chat. Call request_takeover.",
     "- Answer in GitHub-flavored markdown: short paragraphs, headings, bullet lists and numbered lists. Never dump a wall of unstructured text.",
     "- Send/publish/delete/purchase/production changes need request_approval, submit_draft, or browser_click with consequential=true.",
     "- Prefer submit_draft before sending mail or messages so the user sees the text.",
     "- Hand work to the specialist who owns it via message_bot. One owner per stage. Never use another owner's bot.",
-    "- Each bot has its own persistent browser window. Do not use isolated web search when a logged-in site is the source of truth.",
+    "- For public web facts use the webSearch tool. Do not open Google, Bing, or Yandex search in the persistent browser: those pages CAPTCHA automation. Go directly to primary URLs (Wikipedia, Steam store, official docs) or use webSearch.",
+    "- Each bot has its own persistent browser window. Use it for logged-in sites (mail, accounts). Do not use isolated web search when a logged-in site is the source of truth.",
+    "- If a CAPTCHA or bot-check appears, do not solve it and do not retry that search engine. Switch to webSearch or a direct URL. Call request_takeover only if the user must pass the wall on a logged-in site.",
     "- For coding deliverables, the Coder must call spawn_cloud_agent.",
     "- Prefer Cursor MCP connectors (Gmail, Calendar, Notion, …) when they are available; use the browser only if there is no connector.",
     "- Persist durable facts and preferences with the remember tool; do not treat the raw transcript as memory.",
@@ -159,6 +175,7 @@ async function ensureAgent(bot: Bot) {
   const policy = toolPolicy(bot);
   const customTools = toolsFor(bot, (id, text, origin) => runBot(id, text, origin));
   const mcpKey = mcpFingerprint();
+  const policyKey = JSON.stringify(policy);
   const localOpts = {
     apiKey: settings.apiKey,
     modelId: bot.modelId,
@@ -170,7 +187,13 @@ async function ensureAgent(bot: Bot) {
   };
 
   const existing = sessions.get(bot.id);
-  if (existing && existing.modelId === bot.modelId && existing.fast === bot.fast && existing.mcpKey === mcpKey) {
+  if (
+    existing &&
+    existing.modelId === bot.modelId &&
+    existing.fast === bot.fast &&
+    existing.mcpKey === mcpKey &&
+    existing.policyKey === policyKey
+  ) {
     return existing.agent;
   }
   if (existing) {
@@ -192,6 +215,7 @@ async function ensureAgent(bot: Bot) {
         modelId: bot.modelId,
         fast: bot.fast,
         mcpKey,
+        policyKey,
       });
       return agent;
     } catch {
@@ -205,6 +229,7 @@ async function ensureAgent(bot: Bot) {
     modelId: bot.modelId,
     fast: bot.fast,
     mcpKey,
+    policyKey,
   });
   updateBot(bot.id, { cursorAgentId: agent.agentId ?? null });
   return agent;

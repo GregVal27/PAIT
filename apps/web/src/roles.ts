@@ -22,7 +22,7 @@ export const ROLE_INFO: Record<BotRole, string> = {
   operator:
     "Работает в своём постоянном браузере (логины сохраняются отдельно от других ботов). Кликает, заполняет формы, отправляет письма. Пароли и 2FA — только через takeover.",
   researcher:
-    "Ищет и читает в своём браузере, в том числе на сайтах, куда вы уже вошли. Не пишет людям и не меняет аккаунты. Возвращает факты со ссылками.",
+    "Ищет публичные факты через webSearch Cursor. Браузер — для залогиненных сайтов и прямых URL, не Google Search (там CAPTCHA у автоматизации). Не пишет людям и не меняет аккаунты. Возвращает факты со ссылками.",
   coder:
     "Пишет код через Cursor Cloud Agent в git-репозитории. Браузер не водит. Нужен GitHub, подключённый к Cursor, и URL репозитория в настройках.",
   general:
@@ -35,7 +35,7 @@ export const DEFAULT_INSTRUCTIONS: Record<BotRole, string> = {
   operator:
     "Work in your own persistent logged-in browser. Finish tasks in the real UI, not as chat drafts. Never type passwords or 2FA codes — call request_takeover. Mark send/publish/delete/purchase as consequential so they require approval. Cite URLs and what you clicked.",
   researcher:
-    "Research using your own persistent browser so logged-in sources are available. Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. If a wall (login, captcha, 2FA) appears, request_takeover.",
+    "Research using Cursor webSearch for public facts. Use the persistent browser only for logged-in sources and direct primary URLs — never Google/Bing/Yandex search (CAPTCHA). Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. Login/2FA walls: request_takeover. CAPTCHA on a search engine: switch source, do not solve it.",
   coder:
     "You do not drive Gmail or a logged-in browser. When the deliverable is a branch or pull request, call spawn_cloud_agent with a bounded prompt and acceptance checks. Return the Cloud Agent id, status, and PR/branch link. Do not claim a PR exists unless the tool result says so.",
   general:

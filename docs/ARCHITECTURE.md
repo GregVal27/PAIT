@@ -18,7 +18,7 @@ Vite UI :5173      →  прокси /api на оркестратор
 Telegram           →  long poll к Bot API, те же approvals/чат
 ```
 
-LAN: Vite `host: true`, оркестратор `0.0.0.0` если включено «слушать LAN». Аутентификация обязательна, когда клиент не localhost.
+LAN: Vite `host: true`, оркестратор `0.0.0.0` если включено «слушать LAN». Аутентификация обязательна, когда клиент не localhost. Из интернета — туннель на хосте (Cloudflare Tunnel, обратный SSH/rathole на VPS, AmneziaWG), не проброс портов роутера и не встроенный VPN.
 
 ## Данные
 
@@ -29,7 +29,7 @@ LAN: Vite `host: true`, оркестратор `0.0.0.0` если включен
 
 ## Браузер: JPEG и headed
 
-Playwright `launchPersistentContext` на профиль бота. В UI — JPEG текущей страницы (смотреть). **Взять управление** поднимает headed Chromium на хосте и ставит takeover: инструменты `browser_*` ждут Resume. Это не стрим рабочего стола Windows и не панель вкладок Chrome в дашборде.
+Playwright `launchPersistentContext` на профиль бота. В UI — JPEG текущей страницы (смотреть). **Взять управление** перезапускает тот же persistent-профиль уже headed (Playwright не переключает headless→окно на месте) и возвращает URL вкладок, затем ставит takeover: инструменты `browser_*` ждут Resume. Это не стрим рабочего стола Windows и не панель вкладок Chrome в дашборде.
 
 Полный стрим стола на VPS зафиксирован как следующий этап после выделенного хоста.
 

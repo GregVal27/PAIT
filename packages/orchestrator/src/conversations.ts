@@ -1,6 +1,8 @@
 import { db } from "./db.ts";
 import { bus } from "./bus.ts";
 
+export type ReplyStyle = "brief" | "full";
+
 export type Conversation = {
   id: string;
   botId: string | null;
@@ -8,8 +10,13 @@ export type Conversation = {
   title: string;
   archived: boolean;
   cursorAgentId: string | null;
+  replyStyle: ReplyStyle;
   createdAt: number;
 };
+
+function parseReplyStyle(value: unknown): ReplyStyle {
+  return value === "brief" ? "brief" : "full";
+}
 
 function rowToConversation(row: Record<string, unknown>): Conversation {
   return {
@@ -19,6 +26,7 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     title: String(row.title),
     archived: Number(row.archived) === 1,
     cursorAgentId: row.cursor_agent_id ? String(row.cursor_agent_id) : null,
+    replyStyle: parseReplyStyle(row.reply_style),
     createdAt: Number(row.created_at),
   };
 }
@@ -107,7 +115,12 @@ export function openConversation(input: { botId?: string; groupId?: string }): C
   throw new Error("botId or groupId required");
 }
 
-export function createConversation(input: { botId?: string; groupId?: string; title?: string }): Conversation {
+export function createConversation(input: {
+  botId?: string;
+  groupId?: string;
+  title?: string;
+  replyStyle?: ReplyStyle;
+}): Conversation {
   const conv: Conversation = {
     id: crypto.randomUUID(),
     botId: input.botId ?? null,
@@ -115,11 +128,12 @@ export function createConversation(input: { botId?: string; groupId?: string; ti
     title: (input.title ?? stampTitle()).trim() || stampTitle(),
     archived: false,
     cursorAgentId: null,
+    replyStyle: input.replyStyle === "full" ? "full" : input.replyStyle === "brief" ? "brief" : "brief",
     createdAt: Date.now(),
   };
   db.prepare(
-    "INSERT INTO conversations (id, bot_id, group_id, title, archived, cursor_agent_id, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
-  ).run(conv.id, conv.botId, conv.groupId, conv.title, conv.cursorAgentId, conv.createdAt);
+    "INSERT INTO conversations (id, bot_id, group_id, title, archived, cursor_agent_id, reply_style, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+  ).run(conv.id, conv.botId, conv.groupId, conv.title, conv.cursorAgentId, conv.replyStyle, conv.createdAt);
   bus.emitEvent({ type: "conversations", botId: conv.botId ?? undefined, groupId: conv.groupId ?? undefined });
   return conv;
 }
@@ -138,7 +152,7 @@ export function startNewChat(input: { botId?: string; groupId?: string }): Conve
   const open = openConversation(input);
   if (!conversationHasMessages(open.id)) return open;
   archiveConversation(open.id);
-  return createConversation({ ...input, title: stampTitle() });
+  return createConversation({ ...input, title: stampTitle(), replyStyle: open.replyStyle });
 }
 
 export function activateConversation(id: string): Conversation {
@@ -160,6 +174,19 @@ export function activateConversation(id: string): Conversation {
 export function bindConversationAgent(input: { botId?: string; groupId?: string }, agentId: string | null): void {
   const open = openConversation(input);
   db.prepare("UPDATE conversations SET cursor_agent_id = ? WHERE id = ?").run(agentId, open.id);
+}
+
+export function updateConversation(
+  id: string,
+  patch: { replyStyle?: ReplyStyle; title?: string },
+): Conversation | undefined {
+  const current = getConversation(id);
+  if (!current) return undefined;
+  const replyStyle = patch.replyStyle ?? current.replyStyle;
+  const title = typeof patch.title === "string" && patch.title.trim() ? patch.title.trim() : current.title;
+  db.prepare("UPDATE conversations SET reply_style = ?, title = ? WHERE id = ?").run(replyStyle, title, id);
+  bus.emitEvent({ type: "conversations", botId: current.botId ?? undefined, groupId: current.groupId ?? undefined });
+  return getConversation(id);
 }
 
 export function backfillConversations(): void {

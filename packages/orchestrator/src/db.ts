@@ -93,6 +93,9 @@ db.exec(`
   if (convCols.length && !convCols.some((c) => c.name === "cursor_agent_id")) {
     db.exec("ALTER TABLE conversations ADD COLUMN cursor_agent_id TEXT");
   }
+  if (convCols.length && !convCols.some((c) => c.name === "reply_style")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN reply_style TEXT NOT NULL DEFAULT 'full'");
+  }
   const routineCols = db.prepare("PRAGMA table_info(routines)").all() as Array<{ name: string }>;
   if (!routineCols.some((c) => c.name === "trigger_kind")) {
     db.exec("ALTER TABLE routines ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'interval'");
@@ -176,6 +179,7 @@ db.exec(`
     title TEXT NOT NULL,
     archived INTEGER NOT NULL DEFAULT 0,
     cursor_agent_id TEXT,
+    reply_style TEXT NOT NULL DEFAULT 'full',
     created_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS audit_log (
@@ -232,5 +236,8 @@ db.exec(`
   const convCols = db.prepare("PRAGMA table_info(conversations)").all() as Array<{ name: string }>;
   if (!convCols.some((c) => c.name === "cursor_agent_id")) {
     db.exec("ALTER TABLE conversations ADD COLUMN cursor_agent_id TEXT");
+  }
+  if (!convCols.some((c) => c.name === "reply_style")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN reply_style TEXT NOT NULL DEFAULT 'full'");
   }
 }

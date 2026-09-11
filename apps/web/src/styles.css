@@ -402,6 +402,20 @@ button.just-ok { animation: action-ok 0.9s ease; }
 }
 .fast-toggle input { accent-color: var(--accent); }
 .model-controls .fast-toggle { margin: 0; }
+.reply-style {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.reply-style button {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+.reply-style button + button {
+  border-left: 1px solid var(--line);
+}
 .role-help {
   margin: 6px 0 0;
   font-size: 12px;
@@ -611,6 +625,11 @@ button.linkish {
   font-size: 12px;
   color: var(--muted);
   cursor: pointer;
+}
+.bubble-tools .copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .bubble-tools button.on, .bubble-tools button:hover { border-color: var(--line); color: var(--text); background: var(--bg); }
 .panel code { color: var(--accent-2); }

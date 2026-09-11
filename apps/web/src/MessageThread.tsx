@@ -1,8 +1,64 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { Bot, ChatMessage } from "./types";
 import { Markdown } from "./Markdown";
+import { notify } from "./feedback";
 
 const EMOJIS = ["👍", "👀", "✅", "❤️"];
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const el = document.createElement("textarea");
+      el.value = text;
+      el.setAttribute("readonly", "");
+      el.style.position = "fixed";
+      el.style.left = "-9999px";
+      document.body.appendChild(el);
+      el.select();
+      const ok = document.execCommand("copy");
+      el.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function CopyMessageButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className={`copy-btn${copied ? " on" : ""}`}
+      title="Копировать сообщение"
+      onClick={() => {
+        void copyText(text).then((ok) => {
+          if (!ok) {
+            notify("err", "Не удалось скопировать");
+            return;
+          }
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1600);
+        });
+      }}
+    >
+      {copied ? (
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M3.5 8.5 6.5 11.5 12.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      ) : (
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <rect x="5.2" y="5.2" width="8" height="8" rx="1.4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <path d="M10.5 5.2V3.6A1.1 1.1 0 0 0 9.4 2.5H3.6A1.1 1.1 0 0 0 2.5 3.6v5.8A1.1 1.1 0 0 0 3.6 10.5h1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        </svg>
+      )}
+      {copied ? "Скопировано" : "Копировать"}
+    </button>
+  );
+}
 
 function Bubble({
   message,
@@ -30,6 +86,7 @@ function Bubble({
       )}
       {message.role !== "event" && message.role !== "handoff" && (
         <div className="bubble-tools">
+          <CopyMessageButton text={message.content} />
           {EMOJIS.map((emoji) => (
             <button
               key={emoji}

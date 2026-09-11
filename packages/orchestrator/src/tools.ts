@@ -284,7 +284,8 @@ function hostFromUrl(url?: string): string | undefined {
 function browserTools(bot: Bot): CustomTools {
   return {
     browser_navigate: {
-      description: "Open a URL in this bot's own browser window. Other bots have separate windows and can work in parallel.",
+      description:
+        "Open a URL in this bot's own browser window. Other bots have separate windows and can work in parallel. Do not open Google/Bing/Yandex search — those CAPTCHA automation; use webSearch or a primary site URL instead.",
       inputSchema: {
         type: "object",
         properties: { url: { type: "string" } },
@@ -410,5 +411,5 @@ export function toolPolicy(bot: Bot): { tools?: string[]; disallowedTools?: stri
   if (bot.role === "coordinator" || bot.role === "coder") {
     return { tools: ["mcp"] };
   }
-  return { disallowedTools: ["webSearch"] };
+  return {};
 }

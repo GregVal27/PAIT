@@ -11,6 +11,7 @@ import type {
   ComputerInputResult,
   ComputerStatus,
   Conversation,
+  ReplyStyle,
   CursorStatus,
   Group,
   McpServer,
@@ -119,6 +120,20 @@ export const api = {
           ? `/api/bots/${id}/conversations/${conversationId}/open`
           : `/api/groups/${id}/conversations/${conversationId}/open`,
         { method: "POST" },
+      ),
+    ),
+  patchChat: (
+    kind: "bot" | "group",
+    id: string,
+    conversationId: string,
+    body: { replyStyle?: ReplyStyle; title?: string },
+  ) =>
+    json<{ conversation: Conversation }>(
+      req(
+        kind === "bot"
+          ? `/api/bots/${id}/conversations/${conversationId}`
+          : `/api/groups/${id}/conversations/${conversationId}`,
+        { method: "PATCH", headers: headers(), body: JSON.stringify(body) },
       ),
     ),
   send: (

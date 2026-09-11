@@ -6,7 +6,7 @@ import { ToastHost, notify, useActionPulse } from "./feedback";
 import { LoginScreen } from "./LoginScreen";
 import { Markdown } from "./Markdown";
 import { MemoryPanel } from "./MemoryPanel";
-import { MessageThread } from "./MessageThread";
+import { MessageThread, CopyMessageButton } from "./MessageThread";
 import { BotEditorModal } from "./BotEditorModal";
 import { RoutinesPanel } from "./RoutinesPanel";
 import { RulesPanel } from "./RulesPanel";
@@ -29,6 +29,7 @@ import type {
   Group,
   ModelInfo,
   PublicSettings,
+  ReplyStyle,
   Selection,
 } from "./types";
 
@@ -135,6 +136,15 @@ export function App() {
     if (!selection || conversationId === chats.open?.id) return;
     await api.openChat(selection.kind, selection.id, conversationId);
     await Promise.all([refreshChats(selection), refreshMessages(selection)]);
+  }
+
+  async function setReplyStyle(style: ReplyStyle) {
+    if (!selection || !chats.open) return;
+    if ((chats.open.replyStyle ?? "full") === style) return;
+    const { conversation } = await api.patchChat(selection.kind, selection.id, chats.open.id, {
+      replyStyle: style,
+    });
+    setChats((prev) => ({ ...prev, open: conversation }));
   }
 
   function startResize(kind: "sidebar" | "rail", e: ReactMouseEvent<HTMLButtonElement>) {
@@ -595,6 +605,36 @@ export function App() {
                     </select>
                   </label>
                 )}
+                {chats.open && (
+                  <div className="reply-style" role="group" aria-label="Длина ответа в этом чате">
+                    <button
+                      type="button"
+                      className={(chats.open.replyStyle ?? "full") === "brief" ? "ok" : "ghost"}
+                      title="Короткие ответы только в этом чате. Сессия Cursor не сбрасывается."
+                      onClick={() =>
+                        void action.run("style", "Кратко…", async () => {
+                          await setReplyStyle("brief");
+                          return "В этом чате — кратко";
+                        })
+                      }
+                    >
+                      Кратко
+                    </button>
+                    <button
+                      type="button"
+                      className={(chats.open.replyStyle ?? "full") === "full" ? "ok" : "ghost"}
+                      title="Развёрнутые ответы только в этом чате. Сессия Cursor не сбрасывается."
+                      onClick={() =>
+                        void action.run("style", "Подробно…", async () => {
+                          await setReplyStyle("full");
+                          return "В этом чате — подробно";
+                        })
+                      }
+                    >
+                      Подробно
+                    </button>
+                  </div>
+                )}
                 {selectedBot && (
                   <>
                     <button
@@ -718,6 +758,9 @@ export function App() {
               {delta && (
                 <div className="bubble assistant">
                   <Markdown text={delta} />
+                  <div className="bubble-tools">
+                    <CopyMessageButton text={delta} />
+                  </div>
                 </div>
               )}
               <div ref={endRef} />
