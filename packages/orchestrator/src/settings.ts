@@ -1,6 +1,7 @@
 import { db } from "./db.ts";
 import type { AppSettings, ApprovalPreset, PublicSettings } from "./types.ts";
 import { setupRequired } from "./auth.ts";
+import { readAntigravityKey, setAntigravitySettingsKey, providerRegistry } from "@pait/cursor-bridge";
 
 function asBool(raw: string | undefined, fallback: boolean): boolean {
   if (raw == null) return fallback;
@@ -19,6 +20,13 @@ function asPreset(raw: string | undefined, fallback: ApprovalPreset): ApprovalPr
 
 const DEFAULTS: AppSettings = {
   apiKey: "",
+  activeProvider: "cursor",
+  antigravityApiKey: "",
+  antigravityEndpoint: "",
+  cloudcodeApiKey: "",
+  cloudcodeEndpoint: "",
+  zcodeApiKey: "",
+  zcodeEndpoint: "",
   defaultModel: "composer-2.5",
   cloudRepoUrl: "",
   cloudStartingRef: "main",
@@ -54,9 +62,60 @@ function setRaw(key: string, value: string): void {
   ).run(key, value);
 }
 
+if (getRaw("providerDefaultMigratedToCursor") !== "1") {
+  const storedProvider = getRaw("activeProvider");
+  if (storedProvider == null || storedProvider === "antigravity") {
+    setRaw("activeProvider", "cursor");
+  }
+  const storedModel = getRaw("defaultModel");
+  if (storedModel == null || storedModel === "gemini-3.8-flash") {
+    setRaw("defaultModel", "composer-2.5");
+  }
+  setRaw("providerDefaultMigratedToCursor", "1");
+}
+if (getRaw("defaultModelMigratedToComposer") !== "1") {
+  const storedModel = getRaw("defaultModel") ?? "";
+  if (
+    !storedModel ||
+    storedModel.startsWith("gemini-") ||
+    storedModel.includes("antigravity") ||
+    storedModel === "gpt-oss-120b-medium" ||
+    storedModel === "gemini-pro-agent"
+  ) {
+    setRaw("defaultModel", "composer-2.5");
+  }
+  setRaw("defaultModelMigratedToComposer", "1");
+}
+if (getRaw("geminiModelsMappedTo31") !== "1") {
+  db.prepare(
+    "UPDATE bots SET model_id = 'gemini-3.1-pro-preview' WHERE model_id IN ('gemini-3.8-pro','gemini-3.8-ultra','gemini-2.5-pro','gemini-pro-agent')",
+  ).run();
+  db.prepare(
+    "UPDATE bots SET model_id = 'gemini-3.8-flash' WHERE model_id IN ('gemini-2.5-flash','gemini-3.8-flash-thinking','gemini-3.8-flash-high')",
+  ).run();
+  const dm = getRaw("defaultModel") ?? "";
+  if (["gemini-3.8-pro", "gemini-3.8-ultra", "gemini-2.5-pro", "gemini-pro-agent"].includes(dm)) {
+    setRaw("defaultModel", "gemini-3.1-pro-preview");
+  } else if (["gemini-2.5-flash", "gemini-3.8-flash-thinking", "gemini-3.8-flash-high"].includes(dm)) {
+    setRaw("defaultModel", "gemini-3.8-flash");
+  }
+  setRaw("geminiModelsMappedTo31", "1");
+}
+providerRegistry.setDefaultProviderId(getRaw("activeProvider") ?? DEFAULTS.activeProvider);
+
 export function getSettings(): AppSettings {
+  const storedAnti = (getRaw("antigravityApiKey") ?? "").trim();
+  setAntigravitySettingsKey(storedAnti);
+  const envAntiKey = readAntigravityKey() ?? "";
   return {
     apiKey: getRaw("apiKey") ?? DEFAULTS.apiKey,
+    activeProvider: getRaw("activeProvider") ?? DEFAULTS.activeProvider,
+    antigravityApiKey: storedAnti || envAntiKey || DEFAULTS.antigravityApiKey,
+    antigravityEndpoint: getRaw("antigravityEndpoint") ?? DEFAULTS.antigravityEndpoint,
+    cloudcodeApiKey: getRaw("cloudcodeApiKey") ?? DEFAULTS.cloudcodeApiKey,
+    cloudcodeEndpoint: getRaw("cloudcodeEndpoint") ?? DEFAULTS.cloudcodeEndpoint,
+    zcodeApiKey: getRaw("zcodeApiKey") ?? DEFAULTS.zcodeApiKey,
+    zcodeEndpoint: getRaw("zcodeEndpoint") ?? DEFAULTS.zcodeEndpoint,
     defaultModel: getRaw("defaultModel") ?? DEFAULTS.defaultModel,
     cloudRepoUrl: getRaw("cloudRepoUrl") ?? DEFAULTS.cloudRepoUrl,
     cloudStartingRef: getRaw("cloudStartingRef") ?? DEFAULTS.cloudStartingRef,
@@ -83,9 +142,16 @@ export function getSettings(): AppSettings {
 export function publicSettings(): PublicSettings {
   const s = getSettings();
   const key = s.apiKey;
+  const antiKey = s.antigravityApiKey;
   return {
     hasApiKey: Boolean(key),
     apiKeyPreview: key ? `${key.slice(0, 8)}…${key.slice(-4)}` : "",
+    activeProvider: s.activeProvider,
+    hasAntigravityKey: Boolean(antiKey),
+    antigravityKeyPreview: antiKey ? `${antiKey.slice(0, 8)}…${antiKey.slice(-4)}` : "",
+    antigravityEndpoint: s.antigravityEndpoint,
+    hasCloudCodeKey: Boolean(s.cloudcodeApiKey),
+    hasZCodeKey: Boolean(s.zcodeApiKey),
     defaultModel: s.defaultModel,
     cloudRepoUrl: s.cloudRepoUrl,
     cloudStartingRef: s.cloudStartingRef,
@@ -114,6 +180,15 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   const current = getSettings();
   const next: AppSettings = { ...current };
   if (typeof patch.apiKey === "string" && patch.apiKey.trim()) next.apiKey = patch.apiKey.trim();
+  if (typeof patch.activeProvider === "string" && patch.activeProvider.trim()) {
+    next.activeProvider = patch.activeProvider.trim().toLowerCase();
+  }
+  if (typeof patch.antigravityApiKey === "string") next.antigravityApiKey = patch.antigravityApiKey.trim();
+  if (typeof patch.antigravityEndpoint === "string") next.antigravityEndpoint = patch.antigravityEndpoint.trim();
+  if (typeof patch.cloudcodeApiKey === "string") next.cloudcodeApiKey = patch.cloudcodeApiKey.trim();
+  if (typeof patch.cloudcodeEndpoint === "string") next.cloudcodeEndpoint = patch.cloudcodeEndpoint.trim();
+  if (typeof patch.zcodeApiKey === "string") next.zcodeApiKey = patch.zcodeApiKey.trim();
+  if (typeof patch.zcodeEndpoint === "string") next.zcodeEndpoint = patch.zcodeEndpoint.trim();
   if (typeof patch.defaultModel === "string" && patch.defaultModel) next.defaultModel = patch.defaultModel;
   if (typeof patch.cloudRepoUrl === "string") next.cloudRepoUrl = patch.cloudRepoUrl;
   if (typeof patch.cloudStartingRef === "string" && patch.cloudStartingRef) {
@@ -150,6 +225,13 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   if (typeof patch.quietHoursStart === "string") next.quietHoursStart = patch.quietHoursStart.trim();
   if (typeof patch.quietHoursEnd === "string") next.quietHoursEnd = patch.quietHoursEnd.trim();
   setRaw("apiKey", next.apiKey);
+  setRaw("activeProvider", next.activeProvider);
+  setRaw("antigravityApiKey", next.antigravityApiKey);
+  setRaw("antigravityEndpoint", next.antigravityEndpoint);
+  setRaw("cloudcodeApiKey", next.cloudcodeApiKey);
+  setRaw("cloudcodeEndpoint", next.cloudcodeEndpoint);
+  setRaw("zcodeApiKey", next.zcodeApiKey);
+  setRaw("zcodeEndpoint", next.zcodeEndpoint);
   setRaw("defaultModel", next.defaultModel);
   setRaw("cloudRepoUrl", next.cloudRepoUrl);
   setRaw("cloudStartingRef", next.cloudStartingRef);
@@ -170,6 +252,8 @@ export function updateSettings(patch: Partial<AppSettings>): AppSettings {
   setRaw("notifyTelegramApprovals", String(next.notifyTelegramApprovals));
   setRaw("quietHoursStart", next.quietHoursStart);
   setRaw("quietHoursEnd", next.quietHoursEnd);
+  setAntigravitySettingsKey(next.antigravityApiKey);
+  providerRegistry.setDefaultProviderId(next.activeProvider);
   return next;
 }
 

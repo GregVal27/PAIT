@@ -6,6 +6,7 @@ function rowToRun(row: Record<string, unknown>): RunRecord {
   return {
     id: String(row.id),
     botId: String(row.bot_id),
+    provider: row.provider ? String(row.provider) : null,
     cursorRunId: row.cursor_run_id ? String(row.cursor_run_id) : null,
     cursorAgentId: row.cursor_agent_id ? String(row.cursor_agent_id) : null,
     status: String(row.status),
@@ -22,10 +23,11 @@ export function listRuns(limit = 50): RunRecord[] {
   return rows.map(rowToRun);
 }
 
-export function createRun(botId: string, modelId: string): RunRecord {
+export function createRun(botId: string, modelId: string, provider?: string): RunRecord {
   const run: RunRecord = {
     id: crypto.randomUUID(),
     botId,
+    provider: provider ?? null,
     cursorRunId: null,
     cursorAgentId: null,
     status: "running",
@@ -34,11 +36,12 @@ export function createRun(botId: string, modelId: string): RunRecord {
     finishedAt: null,
   };
   db.prepare(
-    `INSERT INTO runs (id, bot_id, cursor_run_id, cursor_agent_id, status, model_id, created_at, finished_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO runs (id, bot_id, provider, cursor_run_id, cursor_agent_id, status, model_id, created_at, finished_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     run.id,
     run.botId,
+    run.provider ?? null,
     run.cursorRunId,
     run.cursorAgentId,
     run.status,
@@ -52,7 +55,7 @@ export function createRun(botId: string, modelId: string): RunRecord {
 
 export function patchRun(
   id: string,
-  patch: Partial<Pick<RunRecord, "cursorRunId" | "cursorAgentId" | "status" | "finishedAt">>,
+  patch: Partial<Pick<RunRecord, "provider" | "cursorRunId" | "cursorAgentId" | "status" | "finishedAt">>,
 ): RunRecord | undefined {
   const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as
     | Record<string, unknown>
@@ -61,8 +64,8 @@ export function patchRun(
   const current = rowToRun(row);
   const next = { ...current, ...patch };
   db.prepare(
-    `UPDATE runs SET cursor_run_id=?, cursor_agent_id=?, status=?, finished_at=? WHERE id=?`,
-  ).run(next.cursorRunId, next.cursorAgentId, next.status, next.finishedAt, id);
+    `UPDATE runs SET provider=?, cursor_run_id=?, cursor_agent_id=?, status=?, finished_at=? WHERE id=?`,
+  ).run(next.provider ?? null, next.cursorRunId, next.cursorAgentId, next.status, next.finishedAt, id);
   bus.emitEvent({ type: "run", run: next });
   return next;
 }

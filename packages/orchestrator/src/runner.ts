@@ -7,6 +7,7 @@ import {
   listModels,
   tokensFromUsage,
   usageFromAgent,
+  resolveProviderForModel,
   type McpServers,
 } from "@pait/cursor-bridge";
 import { getBot, listBots, updateBot } from "./bots.ts";
@@ -41,10 +42,12 @@ import type { Bot } from "./types.ts";
 
 type AgentHandle = {
   agent: Awaited<ReturnType<typeof createLocalAgent>>;
+  providerId: string;
   modelId: string;
   fast: boolean;
   mcpKey: string;
   policyKey: string;
+  credKey: string;
 };
 
 const sessions = new Map<string, AgentHandle>();
@@ -168,16 +171,36 @@ function composePrompt(bot: Bot, text: string, origin?: RunOrigin): string {
 
 async function ensureAgent(bot: Bot) {
   const settings = getSettings();
-  if (!settings.apiKey) {
-    throw new Error("No Cursor API key. Open Settings and sign in or paste a key.");
+  const provider = resolveProviderForModel(bot.modelId, bot.provider);
+  const providerId = provider.id;
+
+  let apiKey = "";
+  let endpoint = "";
+  if (providerId === "cursor") {
+    apiKey = settings.apiKey;
+    if (!apiKey) {
+      throw new Error("No Cursor API key. Open Settings and sign in or paste a key.");
+    }
+  } else if (providerId === "antigravity") {
+    apiKey = settings.antigravityApiKey;
+    endpoint = settings.antigravityEndpoint;
+  } else if (providerId === "cloudcode") {
+    apiKey = settings.cloudcodeApiKey;
+    endpoint = settings.cloudcodeEndpoint;
+  } else if (providerId === "zcode") {
+    apiKey = settings.zcodeApiKey;
+    endpoint = settings.zcodeEndpoint;
   }
+
   mkdirSync(botWorkspace(bot.id), { recursive: true });
   const policy = toolPolicy(bot);
   const customTools = toolsFor(bot, (id, text, origin) => runBot(id, text, origin));
   const mcpKey = mcpFingerprint();
   const policyKey = JSON.stringify(policy);
+  const credKey = `${providerId}:${apiKey.length}:${apiKey.slice(-4)}:${endpoint}`;
   const localOpts = {
-    apiKey: settings.apiKey,
+    apiKey,
+    endpoint,
     modelId: bot.modelId,
     fast: bot.fast,
     cwd: botWorkspace(bot.id),
@@ -189,10 +212,12 @@ async function ensureAgent(bot: Bot) {
   const existing = sessions.get(bot.id);
   if (
     existing &&
+    existing.providerId === providerId &&
     existing.modelId === bot.modelId &&
     existing.fast === bot.fast &&
     existing.mcpKey === mcpKey &&
-    existing.policyKey === policyKey
+    existing.policyKey === policyKey &&
+    existing.credKey === credKey
   ) {
     return existing.agent;
   }
@@ -205,17 +230,19 @@ async function ensureAgent(bot: Bot) {
     sessions.delete(bot.id);
   }
 
-  await listModels(settings.apiKey);
+  await listModels(apiKey, providerId);
 
   if (bot.cursorAgentId) {
     try {
-      const agent = await resumeLocalAgent(bot.cursorAgentId, localOpts);
+      const agent = await resumeLocalAgent(bot.cursorAgentId, localOpts, providerId);
       sessions.set(bot.id, {
         agent,
+        providerId,
         modelId: bot.modelId,
         fast: bot.fast,
         mcpKey,
         policyKey,
+        credKey,
       });
       return agent;
     } catch {
@@ -223,13 +250,15 @@ async function ensureAgent(bot: Bot) {
     }
   }
 
-  const agent = await createLocalAgent(localOpts);
+  const agent = await createLocalAgent(localOpts, providerId);
   sessions.set(bot.id, {
     agent,
+    providerId,
     modelId: bot.modelId,
     fast: bot.fast,
     mcpKey,
     policyKey,
+    credKey,
   });
   updateBot(bot.id, { cursorAgentId: agent.agentId ?? null });
   return agent;
@@ -245,8 +274,17 @@ async function streamRun(
 ): Promise<string> {
   const groupId = origin?.groupId;
   const parentId = origin?.parentId;
+  const settings = getSettings();
+  const provider = resolveProviderForModel(bot.modelId, bot.provider);
+  const providerId = provider.id;
+  const providerName = provider.name;
+
+  const dashboardLink = providerId === "cursor" ? " · https://cursor.com/dashboard" : "";
+
   const run = await agent.send(prompt, {
     model: buildModelSelection(bot.modelId, bot.fast),
+    modelId: bot.modelId,
+    fast: bot.fast,
   });
   attachRun(bot.id, async () => {
     try {
@@ -256,6 +294,7 @@ async function streamRun(
     }
   });
   patchRun(runId, {
+    provider: providerId,
     cursorRunId: run.id,
     cursorAgentId: agent.agentId ?? null,
   });
@@ -264,8 +303,8 @@ async function streamRun(
     groupId,
     parentId,
     role: "event",
-    content: `Прогон ${run.id} · модель ${bot.modelId}${bot.fast ? " · fast" : ""} · https://cursor.com/dashboard`,
-    meta: { runId: run.id, agentId: agent.agentId, kind: "run" },
+    content: `Прогон ${run.id} · ${providerName} · модель ${bot.modelId}${bot.fast ? " · fast" : ""}${dashboardLink}`,
+    meta: { runId: run.id, agentId: agent.agentId, kind: "run", provider: providerId },
   });
 
   let assistant = "";
@@ -289,8 +328,12 @@ async function streamRun(
           name?: string;
           status?: string;
           args?: unknown;
+          text?: string;
           message?: { content?: Array<{ type?: string; text?: string; name?: string }> };
         };
+        if (ev.type === "thought" && ev.text) {
+          setActivity(bot.id, "thinking", ev.text.slice(0, 90));
+        }
         if (ev.type === "tool_call" && ev.name) {
           setActivity(bot.id, activityFromTool(ev.name, { args: ev.args }));
         }
@@ -312,7 +355,8 @@ async function streamRun(
     const result = await run.wait();
     const status = result.status;
     const counted =
-      tokensFromUsage(result.usage) ?? (await usageFromAgent(agent, result.id || run.id));
+      tokensFromUsage(result.usage) ??
+      (await usageFromAgent(agent, (result as { id?: string }).id || run.id));
     recordRunUsage({
       botId: bot.id,
       runId,
@@ -375,7 +419,10 @@ export function runBot(botId: string, text: string, origin?: RunOrigin): Promise
     assertBudget(bot.id);
     runOrigin.set(botId, origin ?? {});
     setActivity(bot.id, "thinking");
-    const run = createRun(bot.id, bot.modelId);
+    const settings = getSettings();
+    const provider = resolveProviderForModel(bot.modelId, bot.provider);
+    const providerId = provider.id;
+    const run = createRun(bot.id, bot.modelId, providerId);
     try {
       const agent = await ensureAgent(bot);
       if (origin?.groupId) bindConversationAgent({ groupId: origin.groupId }, agent.agentId ?? null);

@@ -167,6 +167,11 @@ export function Composer({
             onChange={(e) => {
               onChange(e.target.value);
               setCaret(e.target.selectionStart);
+              // Auto-expand
+              if (areaRef.current) {
+                areaRef.current.style.height = "auto";
+                areaRef.current.style.height = `${Math.min(areaRef.current.scrollHeight, 200)}px`;
+              }
             }}
             onClick={(e) => setCaret(e.currentTarget.selectionStart)}
             onKeyUp={(e) => setCaret(e.currentTarget.selectionStart)}
@@ -192,12 +197,28 @@ export function Composer({
                   return;
                 }
               }
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                send();
+              }
             }}
           />
         </div>
-        <button className="primary" disabled={busy} onClick={send}>
-          {busy ? "Отправка…" : "Отправить"}
+        <button
+          className="primary"
+          disabled={busy || !value.trim()}
+          onClick={send}
+          title="Отправить (Ctrl+Enter)"
+          aria-label="Отправить"
+        >
+          {busy ? (
+            <span className="status-dot on" style={{ margin: 0, width: 6, height: 6 }} />
+          ) : (
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <line x1="12" y1="19" x2="12" y2="5" />
+              <polyline points="5 12 12 5 19 12" />
+            </svg>
+          )}
         </button>
       </div>
     </div>

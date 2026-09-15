@@ -45,8 +45,8 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
         required: ["botId", "message"],
       },
       async execute(args) {
-        const botId = String(args.botId ?? "");
-        const message = String(args.message ?? "");
+        const botId = String(args.botId ?? args.bot_id ?? args.target ?? "");
+        const message = String(args.message ?? args.text ?? args.task ?? "");
         const target = getBot(botId) || listBots().find((b) => b.name.toLowerCase() === botId.toLowerCase());
         if (!target) return `Unknown bot: ${botId}`;
         if (target.id === bot.id) return "Cannot hand off to yourself.";
@@ -206,7 +206,7 @@ export function toolsFor(bot: Bot, runBot: RunBot): CustomTools {
     },
   };
 
-  if (bot.role === "operator" || bot.role === "researcher" || bot.role === "general") {
+  if (bot.role === "operator" || bot.role === "researcher" || bot.role === "designer" || bot.role === "critic" || bot.role === "general") {
     Object.assign(tools, browserTools(bot));
   }
 

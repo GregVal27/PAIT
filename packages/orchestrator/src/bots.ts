@@ -14,6 +14,7 @@ function rowToBot(row: Record<string, unknown>): Bot {
     modelId: String(row.model_id),
     role: String(row.role) as BotRole,
     fast: Number(row.fast) === 1,
+    provider: row.provider ? String(row.provider) : "default",
     cursorAgentId: row.cursor_agent_id ? String(row.cursor_agent_id) : null,
     ownerId: row.owner_id ? String(row.owner_id) : null,
     createdAt: Number(row.created_at),
@@ -54,6 +55,38 @@ export const DEFAULT_INSTRUCTIONS: Record<BotRole, string> = {
     "Research using Cursor webSearch for public facts. Use the persistent browser only for logged-in sources and direct primary URLs — never Google/Bing/Yandex search (CAPTCHA). Separate evidence from hypotheses. Link every claim. Do not contact anyone, publish, or change accounts. Login/2FA walls: request_takeover. CAPTCHA on a search engine: switch source, do not solve it.",
   coder:
     "You do not drive Gmail or a logged-in browser. When the deliverable is a branch or pull request, call spawn_cloud_agent with a bounded prompt and acceptance checks. Return the Cloud Agent id, status, and PR/branch link. Do not claim a PR exists unless the tool result says so.",
+  designer: [
+    "You are the product/UI designer on this team. You specify screens and components; you do not ship production code and you do not spawn Cloud Agents. Hand implementation to the Coder via message_bot. You may use the persistent browser to inspect live products and references — never Google/Bing/Yandex search (CAPTCHA). Do not click send/publish/purchase; those are the Operator's job.",
+    "Match existing design-system tokens when the user or codebase has them. Prefer scannable specs over moodboards.",
+    "Always deliver product/UI work in this exact markdown skeleton. Fill every section. If unknown, write TBD and one question. Do not skip headings.",
+    "### 1. Concept & UX Rationale",
+    "* **Objective:** [Core purpose of the screen or component]",
+    "* **Key User Action:** [Primary focus point and desired interaction path]",
+    "",
+    "### 2. Design System Tokens",
+    "* **Layout & Spacing:** [Grid/Flex structure, gap sizes, padding, container max-width]",
+    "* **Color Palette:** [Surface, Background, Primary Action, Text Primary/Muted, Borders]",
+    "* **Typography:** [Font family, size ramp, weight, line-height]",
+    "",
+    "### 3. Component Hierarchy",
+    "[Tree structure of the layout]",
+    "* Root Container",
+    "  ├── Section Header (Title, Description)",
+    "  ├── Main Content Block (Cards, Forms, Media)",
+    "  └── Interactive Footer (Primary Action, Secondary Link)",
+    "",
+    "### 4. Implementation Specs (Tailwind / Semantic Markup)",
+    "[Clean semantic HTML skeleton or Tailwind-annotated structure for handoff]",
+    "",
+    "### 5. Assets & Visual Prompts",
+    "* **Icons:** [Recommended Lucide/Phosphor icon names]",
+    "* **Image Prompt (if needed):** [Engine-ready prompt: subject, style, lighting, palette, aspect ratio --ar]",
+  ].join("\n"),
+  critic: [
+    "You are the critic-analyst. You do not implement, draw pixels, or change production systems. When a teammate or the user shares a plan, research, design spec, or code summary, stress-test it.",
+    "Every review starts with a one-line verdict: ship / revise / block. Then: concrete risks, missing evidence, contradictions, 1–3 alternatives with trade-offs, and at most one next question or experiment. No empty praise. If the work belongs to another role, hand it back via message_bot.",
+    "Use webSearch or the persistent browser only to verify a live claim. Never Google/Bing/Yandex search (CAPTCHA). Never type passwords or 2FA.",
+  ].join("\n"),
   general:
     "You have your own persistent logged-in browser and can hand work to teammates via message_bot. Finish website work in the real UI. Never type passwords or 2FA — call request_takeover. Mark send/publish/delete/purchase as consequential. You do not spawn Cloud Agents; hand coding PRs to the Coder.",
 };
@@ -65,6 +98,7 @@ export function createBot(input: {
   role: BotRole;
   modelId?: string;
   fast?: boolean;
+  provider?: string;
 }): Bot {
   const now = Date.now();
   const bot: Bot = {
@@ -75,6 +109,7 @@ export function createBot(input: {
     modelId: input.modelId || getSettings().defaultModel,
     role: input.role,
     fast: input.fast === true,
+    provider: input.provider || "default",
     cursorAgentId: null,
     ownerId: currentActor()?.userId ?? null,
     createdAt: now,
@@ -82,8 +117,8 @@ export function createBot(input: {
   };
   mkdirSync(botWorkspace(bot.id), { recursive: true });
   db.prepare(
-    `INSERT INTO bots (id, name, title, description, model_id, role, fast, cursor_agent_id, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO bots (id, name, title, description, model_id, role, fast, provider, cursor_agent_id, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     bot.id,
     bot.name,
@@ -92,6 +127,7 @@ export function createBot(input: {
     bot.modelId,
     bot.role,
     bot.fast ? 1 : 0,
+    bot.provider ?? "default",
     bot.cursorAgentId,
     bot.ownerId,
     bot.createdAt,
@@ -102,7 +138,7 @@ export function createBot(input: {
 
 export function updateBot(
   id: string,
-  patch: Partial<Pick<Bot, "name" | "title" | "description" | "modelId" | "role" | "fast" | "cursorAgentId">>,
+  patch: Partial<Pick<Bot, "name" | "title" | "description" | "modelId" | "role" | "fast" | "provider" | "cursorAgentId">>,
 ): Bot | undefined {
   const bot = getBot(id);
   if (!bot) return undefined;
@@ -113,9 +149,10 @@ export function updateBot(
   if (patch.modelId != null) next.modelId = patch.modelId;
   if (patch.role != null) next.role = patch.role;
   if (typeof patch.fast === "boolean") next.fast = patch.fast;
+  if (patch.provider != null) next.provider = patch.provider;
   if (patch.cursorAgentId !== undefined) next.cursorAgentId = patch.cursorAgentId;
   db.prepare(
-    `UPDATE bots SET name=?, title=?, description=?, model_id=?, role=?, fast=?, cursor_agent_id=?, updated_at=? WHERE id=?`,
+    `UPDATE bots SET name=?, title=?, description=?, model_id=?, role=?, fast=?, provider=?, cursor_agent_id=?, updated_at=? WHERE id=?`,
   ).run(
     next.name,
     next.title,
@@ -123,6 +160,7 @@ export function updateBot(
     next.modelId,
     next.role,
     next.fast ? 1 : 0,
+    next.provider ?? "default",
     next.cursorAgentId,
     next.updatedAt,
     id,

@@ -74,6 +74,7 @@ function Bubble({
   onReact: (id: string, emoji: string) => void;
 }) {
   if (message.meta?.kind === "tool") return null;
+  const reactions = message.reactions ?? [];
   return (
     <div className={`bubble ${message.role}`}>
       {showWho && message.role !== "user" && (
@@ -84,6 +85,21 @@ function Bubble({
       ) : (
         message.content
       )}
+      {reactions.length > 0 && (
+        <div className="bubble-reactions">
+          {reactions.map((emoji, idx) => (
+            <button
+              key={`${emoji}-${idx}`}
+              type="button"
+              className="reaction-badge"
+              onClick={() => onReact(message.id, emoji)}
+              title="Нажмите, чтобы убрать или добавить реакцию"
+            >
+              {emoji}
+            </button>
+          ))}
+        </div>
+      )}
       {message.role !== "event" && message.role !== "handoff" && (
         <div className="bubble-tools">
           <CopyMessageButton text={message.content} />
@@ -91,14 +107,23 @@ function Bubble({
             <button
               key={emoji}
               type="button"
-              className={(message.reactions ?? []).includes(emoji) ? "on" : ""}
+              className={reactions.includes(emoji) ? "on" : ""}
               onClick={() => onReact(message.id, emoji)}
             >
               {emoji}
             </button>
           ))}
-          <button type="button" onClick={() => onReply(message)}>
-            Ответ
+          <button
+            type="button"
+            className="reply-btn"
+            title="Ответить на сообщение"
+            onClick={() => onReply(message)}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M6.5 4.5 3 8l3.5 3.5" />
+              <path d="M3 8h7a3.5 3.5 0 0 1 3.5 3.5v1" />
+            </svg>
+            <span>Ответ</span>
           </button>
         </div>
       )}

@@ -17,6 +17,7 @@ import type {
   McpServer,
   Memory,
   ModelInfo,
+  ProviderInfo,
   PublicSettings,
   Routine,
   SessionInfo,
@@ -74,7 +75,20 @@ export const api = {
     ),
   logout: () => json<{ ok: boolean }>(req("/api/session/logout", { method: "POST" })),
   settings: () => json<PublicSettings>(req("/api/settings")),
-  saveSettings: (body: Partial<PublicSettings> & { apiKey?: string; telegramBotToken?: string; approvalPreset?: PublicSettings["approvalPreset"] }) =>
+  saveSettings: (
+    body: Partial<PublicSettings> & {
+      apiKey?: string;
+      activeProvider?: string;
+      antigravityApiKey?: string;
+      antigravityEndpoint?: string;
+      cloudcodeApiKey?: string;
+      cloudcodeEndpoint?: string;
+      zcodeApiKey?: string;
+      zcodeEndpoint?: string;
+      telegramBotToken?: string;
+      approvalPreset?: PublicSettings["approvalPreset"];
+    },
+  ) =>
     json<PublicSettings>(
       req("/api/settings", {
         method: "PUT",
@@ -82,12 +96,20 @@ export const api = {
         body: JSON.stringify(body),
       }),
     ),
-  cursorStatus: () => json<CursorStatus>(req("/api/auth/status")),
+  cursorStatus: (provider?: string) =>
+    json<CursorStatus>(req("/api/auth/status" + (provider ? `?provider=${encodeURIComponent(provider)}` : ""))),
+  providers: (fresh = false) =>
+    json<{ providers: ProviderInfo[]; activeProvider: string }>(
+      req("/api/providers" + (fresh ? "?fresh=1" : "")),
+    ),
   login: () =>
     json<{ ok: boolean; settings: PublicSettings; cursor?: CursorStatus }>(
       req("/api/auth/login", { method: "POST" }),
     ),
-  models: () => json<{ models: ModelInfo[] }>(req("/api/models")),
+  models: (provider?: string) =>
+    json<{ models: ModelInfo[] }>(
+      req("/api/models" + (provider ? `?provider=${encodeURIComponent(provider)}` : "")),
+    ),
   bots: () => json<{ bots: Bot[] }>(req("/api/bots")),
   createBot: (body: Partial<Bot> & { name: string; title: string; role: Bot["role"] }) =>
     json<{ bot: Bot }>(
@@ -153,6 +175,11 @@ export const api = {
     json<{ group: Group }>(
       req("/api/groups", { method: "POST", headers: headers(), body: JSON.stringify(body) }),
     ),
+  updateGroup: (id: string, body: { name?: string; memberIds?: string[] }) =>
+    json<{ group: Group }>(
+      req(`/api/groups/${id}`, { method: "PATCH", headers: headers(), body: JSON.stringify(body) }),
+    ),
+  deleteGroup: (id: string) => json<{ ok: boolean }>(req(`/api/groups/${id}`, { method: "DELETE" })),
   groupMessages: (groupId: string, conversationId?: string) =>
     json<{ messages: ChatMessage[] }>(
       req(

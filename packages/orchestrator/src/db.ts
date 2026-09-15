@@ -109,6 +109,14 @@ db.exec(`
   if (!routineCols.some((c) => c.name === "quiet_end")) {
     db.exec("ALTER TABLE routines ADD COLUMN quiet_end INTEGER");
   }
+  const botCols3 = db.prepare("PRAGMA table_info(bots)").all() as Array<{ name: string }>;
+  if (!botCols3.some((c) => c.name === "provider")) {
+    db.exec("ALTER TABLE bots ADD COLUMN provider TEXT NOT NULL DEFAULT 'default'");
+  }
+  const runCols = db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>;
+  if (!runCols.some((c) => c.name === "provider")) {
+    db.exec("ALTER TABLE runs ADD COLUMN provider TEXT");
+  }
 }
 
 db.exec(`

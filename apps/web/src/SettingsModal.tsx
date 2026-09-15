@@ -6,12 +6,14 @@ import type {
   CursorStatus,
   McpServer,
   ModelInfo,
+  ProviderInfo,
   PublicSettings,
   UsageRange,
   UsageSnapshot,
 } from "./types";
+import { ModelSelect, type GeminiLane } from "./ModelSelect";
 
-type Tab = "team" | "mcp" | "limits" | "access";
+type Tab = "providers" | "team" | "mcp" | "limits" | "access";
 
 function CheckRow({
   checked,
@@ -36,7 +38,7 @@ function CheckRow({
 }
 
 function tokensCell(tokens: number | null, known: boolean): string {
-  if (!known || tokens == null) return "нет данных от Cursor";
+  if (!known || tokens == null) return "нет данных";
   return tokens.toLocaleString("ru");
 }
 
@@ -44,6 +46,7 @@ export function SettingsModal({
   settings,
   models,
   cursor,
+  geminiLane = "api",
   onClose,
   onSave,
   onCursor,
@@ -51,13 +54,28 @@ export function SettingsModal({
   settings: PublicSettings;
   models: ModelInfo[];
   cursor?: CursorStatus;
+  geminiLane?: GeminiLane;
   onClose: () => void;
   onSave: (s: PublicSettings) => void;
   onCursor: (c: CursorStatus) => void;
 }) {
-  const [tab, setTab] = useState<Tab>("team");
+  const [tab, setTab] = useState<Tab>("providers");
+
+  // Providers state
+  const [activeProvider, setActiveProvider] = useState(settings.activeProvider || "cursor");
   const [apiKey, setApiKey] = useState("");
+  const [antigravityApiKey, setAntigravityApiKey] = useState("");
+  const [antigravityEndpoint, setAntigravityEndpoint] = useState(settings.antigravityEndpoint || "");
+  const [cloudcodeApiKey, setCloudcodeApiKey] = useState("");
+  const [cloudcodeEndpoint, setCloudcodeEndpoint] = useState("");
+  const [zcodeApiKey, setZcodeApiKey] = useState("");
+  const [zcodeEndpoint, setZcodeEndpoint] = useState("");
   const [defaultModel, setDefaultModel] = useState(settings.defaultModel);
+  const [antiStatus, setAntiStatus] = useState<CursorStatus>();
+  const [antiNote, setAntiNote] = useState("");
+  const [cursorNote, setCursorNote] = useState("");
+
+  // Team & Browser state
   const [cloudRepoUrl, setCloudRepoUrl] = useState(settings.cloudRepoUrl);
   const [cloudStartingRef, setCloudStartingRef] = useState(settings.cloudStartingRef);
   const [autoCreatePR, setAutoCreatePR] = useState(settings.autoCreatePR);
@@ -78,17 +96,20 @@ export function SettingsModal({
   );
   const [quietHoursStart, setQuietHoursStart] = useState(settings.quietHoursStart || "23:00");
   const [quietHoursEnd, setQuietHoursEnd] = useState(settings.quietHoursEnd || "07:00");
+
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [mcpHint, setMcpHint] = useState("");
   const [mcpName, setMcpName] = useState("");
   const [mcpCommand, setMcpCommand] = useState("");
   const [mcpArgs, setMcpArgs] = useState("");
   const [mcpUrl, setMcpUrl] = useState("");
+
   const [range, setRange] = useState<UsageRange>("day");
   const [usage, setUsage] = useState<UsageSnapshot>();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [status, setStatus] = useState<CursorStatus | undefined>(cursor);
+  const [providerList, setProviderList] = useState<ProviderInfo[]>([]);
 
   function refreshMcp() {
     return api.mcp().then((m) => {
@@ -97,11 +118,20 @@ export function SettingsModal({
     });
   }
 
+  function refreshProviders() {
+    return api.providers().then((res) => {
+      setProviderList(res.providers);
+      const anti = res.providers.find((p) => p.id === "antigravity");
+      if (anti?.status) setAntiStatus(anti.status);
+    }).catch(() => undefined);
+  }
+
   useEffect(() => {
     void api.cursorStatus().then((s) => {
       setStatus(s);
       onCursor(s);
     });
+    refreshProviders();
     void refreshMcp();
   }, [onCursor]);
 
@@ -115,6 +145,13 @@ export function SettingsModal({
     try {
       const s = await api.saveSettings({
         apiKey: apiKey || undefined,
+        activeProvider,
+        antigravityApiKey: antigravityApiKey || undefined,
+        antigravityEndpoint: antigravityEndpoint || undefined,
+        cloudcodeApiKey: cloudcodeApiKey || undefined,
+        cloudcodeEndpoint: cloudcodeEndpoint || undefined,
+        zcodeApiKey: zcodeApiKey || undefined,
+        zcodeEndpoint: zcodeEndpoint || undefined,
         defaultModel,
         cloudRepoUrl,
         cloudStartingRef,
@@ -136,11 +173,13 @@ export function SettingsModal({
         quietHoursEnd,
       });
       onSave(s);
-      const next = await api.cursorStatus();
+      if (antigravityApiKey) setAntigravityApiKey("");
+      if (apiKey) setApiKey("");
+      const next = await api.cursorStatus(activeProvider);
       setStatus(next);
       onCursor(next);
+      await refreshProviders();
       notify("ok", "Настройки сохранены");
-      onClose();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setMsg(message);
@@ -150,51 +189,334 @@ export function SettingsModal({
     }
   }
 
+  async function findAntigravityIde() {
+    setBusy(true);
+    setAntiNote("Ищу language_server Antigravity…");
+    try {
+      const res = await api.providers(true);
+      setProviderList(res.providers);
+      const anti = res.providers.find((p) => p.id === "antigravity");
+      if (anti?.status) {
+        setAntiStatus(anti.status);
+        if (anti.status.route === "ide") {
+          const text = anti.status.details || "Antigravity IDE найден. Токены пойдут через Google AI Pro.";
+          setAntiNote(text);
+          notify("ok", "Antigravity IDE найден");
+        } else if (anti.status.connected) {
+          const text =
+            anti.status.details ||
+            "IDE не найден. Сейчас ключ AI Studio (часто Free tier). Откройте Antigravity на этом ПК и нажмите ещё раз.";
+          setAntiNote(text);
+          notify("err", "IDE не найден");
+        } else {
+          const text = anti.status.error || "Ни IDE, ни ключ Gemini не отвечают";
+          setAntiNote(text);
+          notify("err", text);
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setAntiNote(message);
+      notify("err", message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyAntigravityKey() {
+    const key = antigravityApiKey.trim();
+    if (!key) {
+      setAntiNote("Вставьте ключ в поле, затем нажмите «Применить ключ».");
+      notify("err", "Сначала вставьте ключ");
+      return;
+    }
+    setBusy(true);
+    setAntiNote("");
+    try {
+      const s = await api.saveSettings({
+        antigravityApiKey: key,
+        antigravityEndpoint: antigravityEndpoint.trim() || undefined,
+      });
+      onSave(s);
+      setAntigravityApiKey("");
+      const st = await api.cursorStatus("antigravity");
+      setAntiStatus(st);
+      refreshProviders();
+      if (st.connected) {
+        const text = st.details || "Ключ принят. Gemini API отвечает, Antigravity IDE не нужен.";
+        setAntiNote(text);
+        notify("ok", "Ключ Gemini принят");
+      } else {
+        const text = st.error || "Ключ сохранён, но Gemini API не ответил";
+        setAntiNote(text);
+        notify("err", text);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setAntiNote(message);
+      notify("err", message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyCursorKey() {
+    const key = apiKey.trim();
+    if (!key) {
+      setCursorNote("Вставьте ключ Cursor, затем нажмите «Применить ключ».");
+      notify("err", "Сначала вставьте ключ");
+      return;
+    }
+    setBusy(true);
+    setCursorNote("");
+    try {
+      const s = await api.saveSettings({ apiKey: key });
+      onSave(s);
+      setApiKey("");
+      const st = await api.cursorStatus("cursor");
+      setStatus(st);
+      onCursor(st);
+      refreshProviders();
+      if (st.connected) {
+        const text = st.email || st.details || "Ключ Cursor принят";
+        setCursorNote(text);
+        notify("ok", "Ключ Cursor принят");
+      } else {
+        const text = st.error || "Ключ сохранён, но Cursor не подтвердил";
+        setCursorNote(text);
+        notify("err", text);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setCursorNote(message);
+      notify("err", message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const tabs: Array<[Tab, string]> = [
+    ["providers", "AI Провайдеры"],
     ["team", "Команда"],
     ["mcp", "MCP"],
     ["limits", "Лимиты"],
     ["access", "Доступ"],
   ];
 
+  // Display all models across providers in mesh network
+  const displayModels = models;
+
   let body: ReactNode;
-  if (tab === "team") {
+
+  if (tab === "providers") {
     body = (
       <>
-        <div className={`conn-badge ${status?.connected ? "ok" : "bad"}`}>
-          <span className={`status-dot ${status?.connected ? "on" : ""}`} />
-          <div>
-            <b>{status?.connected ? "Подключение успешно" : "Нет подтверждённого подключения"}</b>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              {status?.connected
-                ? [status.email, status.name, status.keyName].filter(Boolean).join(" · ") ||
-                  "Cursor.me() ответил"
-                : status?.error ||
-                  (settings.hasApiKey
-                    ? "Ключ сохранён, но Cursor его не подтвердил"
-                    : "Войдите через Cursor или вставьте ключ")}
+        <div className="field">
+          <label style={{ fontSize: "1.05em", fontWeight: "bold", marginBottom: "4px" }}>
+            Сеть AI-провайдеров (Mesh Network)
+          </label>
+          <p className="muted" style={{ margin: "0 0 10px", fontSize: "0.86em" }}>
+            Все подключенные провайдеры работают параллельно в общей сети PAIT. Выбирайте любые модели для ботов или в чате — умный роутер автоматически направит запрос к нужному провайдеру без необходимости ручного переключения.
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "8px" }}>
+            {[
+              { id: "cursor", name: "Cursor", desc: "Grok, Composer, Cloud", connected: providerList.find((p) => p.id === "cursor")?.status?.connected ?? Boolean(status?.connected) },
+              { id: "antigravity", name: "⚡ Google Antigravity", desc: "Gemini: IDE (Google AI Pro) или ключ AI Studio", connected: Boolean(providerList.find((p) => p.id === "antigravity")?.status?.connected ?? antiStatus?.connected) },
+              { id: "cloudcode", name: "CloudCode", desc: "Vertex AI Code", connected: Boolean(providerList.find((p) => p.id === "cloudcode")?.status?.connected) },
+              { id: "zcode", name: "ZCode", desc: "DeepSeek R1 / Coder", connected: Boolean(providerList.find((p) => p.id === "zcode")?.status?.connected) },
+            ].map((p) => {
+              const selected = activeProvider === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  style={{
+                    padding: "10px",
+                    textAlign: "left",
+                    borderRadius: "6px",
+                    border: selected ? "2px solid #3cb8a4" : "1px solid rgba(255,255,255,0.15)",
+                    background: selected ? "rgba(60,184,164,0.12)" : "rgba(255,255,255,0.03)",
+                    color: selected ? "#fff" : "inherit",
+                    cursor: "pointer",
+                  }}
+                  onClick={() => {
+                    setActiveProvider(p.id);
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ fontWeight: "bold" }}>{p.name}</span>
+                    <span style={{ fontSize: "0.7em", padding: "1px 4px", borderRadius: "3px", background: p.connected ? "#1f7055" : "rgba(255,255,255,0.1)", color: "#fff" }}>
+                      {p.connected ? "В сети" : "Выкл"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "0.8em", opacity: 0.7, marginTop: "4px" }}>{p.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Antigravity Provider Block */}
+        <div style={{ marginTop: "16px", padding: "12px", borderRadius: "8px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.08)" }}>
+          <h3 style={{ margin: "0 0 8px", display: "flex", alignItems: "center", gap: "8px" }}>
+            <span>⚡ Google Antigravity / Gemini</span>
+            <span style={{ fontSize: "0.75em", padding: "2px 6px", borderRadius: "4px", background: antiStatus?.connected ? "#1f7055" : "#6e3232", color: "#fff" }}>
+              {antiStatus == null
+                ? "Проверка"
+                : antiStatus.route === "ide"
+                  ? "IDE · Google AI Pro"
+                  : antiStatus.connected
+                    ? "Gemini API"
+                    : "Нет ключа"}
+            </span>
+          </h3>
+          <p className="muted" style={{ margin: "0 0 10px", fontSize: "0.88em" }}>
+            Подписка Google AI Pro действует в Antigravity / приложении Gemini, не на ключ AI Studio.
+            Жёлтый чип «Gemini API» значит, что PAIT не увидел language server и ушёл на ключ.
+            Оставьте IDE открытым на этом ПК и нажмите «Найти IDE». Ключ AIza — запасной путь без IDE.
+          </p>
+          <div className="key-row" style={{ marginBottom: "10px" }}>
+            <button type="button" disabled={busy} onClick={() => void findAntigravityIde()}>
+              Найти IDE
+            </button>
+          </div>
+          <div className="field">
+            <label>Ключ Gemini API</label>
+            <div className="key-row">
+              <input
+                type="password"
+                value={antigravityApiKey}
+                placeholder={settings.hasAntigravityKey ? settings.antigravityKeyPreview : "AIzaSy…"}
+                onChange={(e) => setAntigravityApiKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyAntigravityKey();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !antigravityApiKey.trim()}
+                onClick={() => void applyAntigravityKey()}
+              >
+                Применить ключ
+              </button>
+            </div>
+            <p className="check-hint">
+              {antiNote ||
+                (settings.hasAntigravityKey
+                  ? `Сохранён: ${settings.antigravityKeyPreview}`
+                  : "Ключ ещё не задан")}
+            </p>
+          </div>
+          <div className="field">
+            <label>Пользовательский эндпоинт (опционально)</label>
+            <input
+              value={antigravityEndpoint}
+              placeholder="https://generativelanguage.googleapis.com"
+              onChange={(e) => setAntigravityEndpoint(e.target.value)}
+            />
+          </div>
+        </div>
+
+        {/* Cursor Provider Block */}
+        <div style={{ marginTop: "16px", padding: "12px", borderRadius: "8px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.08)" }}>
+          <h3 style={{ margin: "0 0 8px", display: "flex", alignItems: "center", gap: "8px" }}>
+            <span>Cursor Agent SDK</span>
+            <span style={{ fontSize: "0.75em", padding: "2px 6px", borderRadius: "4px", background: status?.connected ? "#1f7055" : "#6e3232", color: "#fff" }}>
+              {status?.connected ? (status.email || "Подключено") : "Не подключено"}
+            </span>
+          </h3>
+          <div className="field">
+            <label>Ключ Cursor API</label>
+            <div className="key-row">
+              <input
+                type="password"
+                value={apiKey}
+                placeholder={settings.hasApiKey ? settings.apiKeyPreview : "cursor_…"}
+                onChange={(e) => setApiKey(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyCursorKey();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || !apiKey.trim()}
+                onClick={() => void applyCursorKey()}
+              >
+                Применить ключ
+              </button>
+            </div>
+            <p className="check-hint">
+              {cursorNote || (settings.hasApiKey ? `Сохранён: ${settings.apiKeyPreview}` : "Ключ ещё не задан")}
             </p>
           </div>
         </div>
-        <div className="field">
-          <label>Ключ Cursor. С него списываются токены аккаунта</label>
-          <input
-            type="password"
-            value={apiKey}
-            placeholder={settings.hasApiKey ? settings.apiKeyPreview : "cursor_…"}
-            onChange={(e) => setApiKey(e.target.value)}
+
+        {/* CloudCode & ZCode Collapsible */}
+        <details style={{ marginTop: "16px", padding: "8px 12px", borderRadius: "8px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.08)" }}>
+          <summary style={{ cursor: "pointer", fontWeight: "bold" }}>Другие провайдеры (CloudCode, ZCode)</summary>
+          <div style={{ marginTop: "12px" }}>
+            <h4 style={{ margin: "8px 0" }}>Google CloudCode</h4>
+            <div className="field">
+              <label>API Key / Токен CloudCode</label>
+              <input
+                type="password"
+                value={cloudcodeApiKey}
+                placeholder={settings.hasCloudCodeKey ? "Сохранён" : "Ключ CloudCode..."}
+                onChange={(e) => setCloudcodeApiKey(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Эндпоинт CloudCode</label>
+              <input
+                value={cloudcodeEndpoint}
+                placeholder="https://cloudcode.googleapis.com..."
+                onChange={(e) => setCloudcodeEndpoint(e.target.value)}
+              />
+            </div>
+
+            <h4 style={{ margin: "16px 0 8px" }}>ZCode</h4>
+            <div className="field">
+              <label>API Key ZCode</label>
+              <input
+                type="password"
+                value={zcodeApiKey}
+                placeholder={settings.hasZCodeKey ? "Сохранён" : "Ключ ZCode..."}
+                onChange={(e) => setZcodeApiKey(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Эндпоинт ZCode</label>
+              <input
+                value={zcodeEndpoint}
+                placeholder="https://api.zcode.ai..."
+                onChange={(e) => setZcodeEndpoint(e.target.value)}
+              />
+            </div>
+          </div>
+        </details>
+
+        <div className="field" style={{ marginTop: "16px" }}>
+          <label>Модель по умолчанию для новых ботов</label>
+          <ModelSelect
+            value={defaultModel}
+            models={displayModels.length ? displayModels : [{ id: defaultModel, displayName: defaultModel }]}
+            onChange={setDefaultModel}
+            geminiLane={antiStatus?.route === "ide" ? "ide" : geminiLane}
           />
         </div>
-        <div className="field">
-          <label>Модель по умолчанию для новых ботов</label>
-          <select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
-            {(models.length ? models : [{ id: defaultModel, displayName: defaultModel }]).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-              </option>
-            ))}
-          </select>
-        </div>
+      </>
+    );
+  } else if (tab === "team") {
+    body = (
+      <>
         <div className="field">
           <label>Репозиторий для Cloud Agent (URL git)</label>
           <input
@@ -345,19 +667,18 @@ export function SettingsModal({
     body = (
       <>
         <p className="muted">
-          {usage?.hint || "Цифры Cursor могут отставать на минуты."}{" "}
-          <a href="https://cursor.com/dashboard" target="_blank" rel="noreferrer">
-            cursor.com/dashboard
-          </a>
+          {usage?.hint || "Статистика прогонов и токенов."}
         </p>
-        <div className="field">
-          <label>Интервал</label>
-          <select value={range} onChange={(e) => setRange(e.target.value as UsageRange)}>
-            <option value="hour">час</option>
-            <option value="day">день</option>
-            <option value="week">неделя</option>
-            <option value="month">месяц</option>
-          </select>
+        <div className="row" style={{ margin: "10px 0" }}>
+          {(["hour", "day", "week", "month"] as UsageRange[]).map((r) => (
+            <button
+              key={r}
+              className={range === r ? "on" : "ghost"}
+              onClick={() => setRange(r)}
+            >
+              {r === "hour" ? "Час" : r === "day" ? "День" : r === "week" ? "Неделя" : "Месяц"}
+            </button>
+          ))}
         </div>
         <table className="usage-table">
           <thead>
@@ -411,7 +732,7 @@ export function SettingsModal({
             value={dailyTokenLimitUser}
             onChange={(e) => setDailyTokenLimitUser(Number(e.target.value) || 0)}
           />
-          <p className="check-hint">0 — без лимита. Считаем только то, что прислал Cursor SDK.</p>
+          <p className="check-hint">0 — без лимита.</p>
         </div>
         <div className="field">
           <label>Лимит токенов / день (один бот)</label>
@@ -445,8 +766,7 @@ export function SettingsModal({
           В одной Wi‑Fi: <code>http://IPv4-хоста:5173</code>. Брандмауэр — входящие TCP 5173 и 8787.
           Через интернет не пробрасывайте эти порты на роутер и не копируйте папку проекта на второй ПК.
           Tailscale из РФ часто недоступен. Вместо него: Cloudflare Tunnel; либо VPS + обратный туннель
-          (SSH / rathole) с TLS; либо AmneziaWG на своём VPS — тогда снова как LAN. 2FA и headed-окно
-          открываются на хосте, не на удалённом экране. Подробности в docs/USER.md.
+          (SSH / rathole) с TLS; либо AmneziaWG на своём VPS — тогда снова как LAN.
         </p>
         <div className="field">
           <label>Токен Telegram-бота</label>
@@ -483,7 +803,7 @@ export function SettingsModal({
   }
 
   return (
-    <div className="modal-back" onClick={onClose}>
+    <div className="modal-back">
       <div className="modal settings-modal" onClick={(e) => e.stopPropagation()}>
         <h2>Настройки</h2>
         <div className="settings-tabs">

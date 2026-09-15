@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "./api";
 import { notify } from "./feedback";
+import { PAIT_VERSION } from "./version";
 
 export function LoginScreen({
   setupRequired,
@@ -33,6 +34,7 @@ export function LoginScreen({
     <div className="login-gate">
       <div className="modal">
         <h2>{setupRequired ? "Пароль хоста PAIT" : "Вход в команду"}</h2>
+        <p className="muted">v{PAIT_VERSION}</p>
         <p className="muted">
           {setupRequired
             ? "Один пароль на хост. С другого ПК и из Telegram вы подключаетесь к этому процессу, а не копируете браузеры."

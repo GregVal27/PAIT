@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown";
 import { MemoryPanel } from "./MemoryPanel";
 import { MessageThread, CopyMessageButton } from "./MessageThread";
 import { BotEditorModal } from "./BotEditorModal";
+import { GroupEditorModal } from "./GroupEditorModal";
 import { RoutinesPanel } from "./RoutinesPanel";
 import { RulesPanel } from "./RulesPanel";
 import { SettingsModal } from "./SettingsModal";
@@ -15,7 +16,9 @@ import { SkillsPanel } from "./SkillsPanel";
 import { TasksPanel } from "./TasksPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { ROLE_LABEL, modelSupportsFast } from "./roles";
+import { ModelSelect, shortLaneLabel, tokenLaneLabel, type GeminiLane } from "./ModelSelect";
 import { activityLabel } from "./status";
+import { PAIT_VERSION } from "./version";
 import type {
   Approval,
   Bot,
@@ -28,6 +31,7 @@ import type {
   CursorStatus,
   Group,
   ModelInfo,
+  ProviderInfo,
   PublicSettings,
   ReplyStyle,
   Selection,
@@ -69,6 +73,7 @@ export function App() {
   const [delta, setDelta] = useState("");
   const [settings, setSettings] = useState<PublicSettings>();
   const [cursor, setCursor] = useState<CursorStatus>();
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [pending, setPending] = useState<Approval[]>([]);
   const [computer, setComputer] = useState<ComputerStatus>();
@@ -78,7 +83,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [editingBot, setEditingBot] = useState<Bot>();
-  const [groupOpen, setGroupOpen] = useState(false);
+  const [groupEditor, setGroupEditor] = useState<Group | "new">();
   const [chats, setChats] = useState<{ open?: Conversation; archived: Conversation[] }>({ archived: [] });
   const [layout, setLayout] = useState(loadLayout);
   const [browserBotId, setBrowserBotId] = useState<string>();
@@ -199,10 +204,25 @@ export function App() {
           .models()
           .then((m) => setModels(m.models))
           .catch((err: Error) => setError(err.message));
+        void api
+          .providers()
+          .then((p) => setProviders(p.providers))
+          .catch(() => {});
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
     })();
+  }, [gate]);
+
+  useEffect(() => {
+    if (gate !== "ok") return;
+    const tick = window.setInterval(() => {
+      void api
+        .providers()
+        .then((p) => setProviders(p.providers))
+        .catch(() => {});
+    }, 20000);
+    return () => window.clearInterval(tick);
   }, [gate]);
 
   useEffect(() => {
@@ -411,9 +431,12 @@ export function App() {
     }
   }
 
+  const geminiLane: GeminiLane =
+    providers.find((p) => p.id === "antigravity")?.status?.route === "ide" ? "ide" : "api";
+
   const headerName = selectedBot?.name ?? selectedGroup?.name ?? "";
   const headerSub = selectedBot
-    ? `${selectedBot.title} · модель ${selectedBot.modelId}${selectedBot.fast ? " · fast" : ""}`
+    ? `${selectedBot.title} · ${tokenLaneLabel(selectedBot.modelId, selectedBot.provider, geminiLane)}${selectedBot.fast ? " · fast" : ""}`
     : selectedGroup
       ? selectedGroup.memberIds
           .map((id) => bots.find((b) => b.id === id)?.name)
@@ -470,20 +493,27 @@ export function App() {
         <div className="brand">
           <div>
             <h1>PAIT</h1>
-            <span>Personal AI Team</span>
+            <span>Personal AI Team · v{PAIT_VERSION}</span>
           </div>
           <button className="ghost" onClick={() => setSettingsOpen(true)}>
             Настройки
           </button>
         </div>
         <button
-          className={`conn-pill ${cursor?.connected ? "on" : "off"}`}
+          className={`conn-pill ${providers.some((p) => p.status?.connected) || cursor?.connected ? "on" : "off"}`}
           onClick={() => setSettingsOpen(true)}
+          title="Нажмите, чтобы открыть настройки AI-сети"
         >
-          <span className={`status-dot ${cursor?.connected ? "on" : ""}`} />
-          {cursor?.connected
-            ? `Cursor: ${cursor.email || cursor.name || "подключено"}`
-            : "Cursor не подтверждён"}
+          <span className={`status-dot ${providers.some((p) => p.status?.connected) || cursor?.connected ? "on" : ""}`} />
+          {(() => {
+            const active = providers.filter((p) => p.status?.connected);
+            if (active.length > 0) {
+              const names = active.map((p) => (p.id === "antigravity" ? "⚡ Antigravity" : p.name));
+              return `${names.join(" + ")} в сети`;
+            }
+            if (cursor?.connected) return `Cursor: ${cursor.email || "подключено"}`;
+            return "AI сеть не подключена";
+          })()}
         </button>
         <div className="section-label">Боты</div>
         <div className="bot-list">
@@ -510,6 +540,7 @@ export function App() {
                 </b>
                 <small>
                   {bot.title}
+                  {` · ${shortLaneLabel(bot.modelId, bot.provider, geminiLane)}`}
                   {statusOf(bot.id) && statusOf(bot.id) !== "ready" ? ` · ${statusLabel(statusOf(bot.id))}` : ""}
                 </small>
                 <div className="role">{ROLE_LABEL[bot.role]}</div>
@@ -524,7 +555,10 @@ export function App() {
                   setEditingBot(bot);
                 }}
               >
-                ⚙
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="8" cy="8" r="2.5" />
+                  <path d="M6.8 1.5h2.4l.4 1.8c.4.1.8.3 1.2.6l1.7-.8 1.7 1.7-.8 1.7c.3.4.5.8.6 1.2l1.8.4v2.4l-1.8.4c-.1.4-.3.8-.6 1.2l.8 1.7-1.7 1.7-1.7-.8c-.4.3-.8.5-1.2.6l-.4 1.8H6.8l-.4-1.8c-.4-.1-.8-.3-1.2-.6l-1.7.8-1.7-1.7.8-1.7c-.3-.4-.5-.8-.6-1.2l-1.8-.4V6.8l1.8-.4c.1-.4.3-.8.6-1.2l-.8-1.7 1.7-1.7 1.7.8c.4-.3.8-.5 1.2-.6l.4-1.8z" />
+                </svg>
               </button>
             </div>
           ))}
@@ -535,24 +569,43 @@ export function App() {
         <div className="section-label">Групповые чаты</div>
         <div className="bot-list short">
           {groups.map((group) => (
-            <button
+            <div
               key={group.id}
               className={
-                selection?.kind === "group" && group.id === selection.id ? "bot active" : "bot"
+                selection?.kind === "group" && group.id === selection.id ? "bot-row active" : "bot-row"
               }
-              onClick={() => setSelection({ kind: "group", id: group.id })}
             >
-              <b>{group.name}</b>
-              <small>
-                {group.memberIds
-                  .map((id) => bots.find((b) => b.id === id)?.name)
-                  .filter(Boolean)
-                  .join(", ")}
-              </small>
-            </button>
+              <button
+                className="bot"
+                onClick={() => setSelection({ kind: "group", id: group.id })}
+              >
+                <b>{group.name}</b>
+                <small>
+                  {group.memberIds
+                    .map((id) => bots.find((b) => b.id === id)?.name)
+                    .filter(Boolean)
+                    .join(", ")}
+                </small>
+              </button>
+              <button
+                type="button"
+                className="bot-gear"
+                title="Настройки группы"
+                aria-label={`Настройки ${group.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setGroupEditor(group);
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="8" cy="8" r="2.5" />
+                  <path d="M6.8 1.5h2.4l.4 1.8c.4.1.8.3 1.2.6l1.7-.8 1.7 1.7-.8 1.7c.3.4.5.8.6 1.2l1.8.4v2.4l-1.8.4c-.1.4-.3.8-.6 1.2l.8 1.7-1.7 1.7-1.7-.8c-.4.3-.8.5-1.2.6l-.4 1.8H6.8l-.4-1.8c-.4-.1-.8-.3-1.2-.6l-1.7.8-1.7-1.7.8-1.7c-.3-.4-.5-.8-.6-1.2l-1.8-.4V6.8l1.8-.4c.1-.4.3-.8.6-1.2l-.8-1.7 1.7-1.7 1.7.8c.4-.3.8-.5 1.2-.6l.4-1.8z" />
+                </svg>
+              </button>
+            </div>
           ))}
         </div>
-        <button className="ghost" onClick={() => setGroupOpen(true)}>
+        <button className="ghost" onClick={() => setGroupEditor("new")}>
           + Групповой чат
         </button>
       </aside>
@@ -570,24 +623,79 @@ export function App() {
         {selectedBot || selectedGroup ? (
           <>
             <header className="chat-head">
-              <div>
-                <h2>
-                  {headerName}
-                  {selectedBot && (
-                    <span className="run-status">{statusLabel(statusOf(selectedBot.id))}</span>
+              <div className="chat-meta">
+                <div className="chat-title-row">
+                  <h2>{headerName}</h2>
+                  {selectedBot && statusOf(selectedBot.id) && statusOf(selectedBot.id) !== "ready" && (
+                    <span className="run-status">
+                      <span className={`status-dot ${statusOf(selectedBot.id) === "waiting_you" ? "warn" : "on"}`} />
+                      {statusLabel(statusOf(selectedBot.id))}
+                    </span>
                   )}
-                </h2>
-                <p>
-                  {headerSub}
-                  {usage ? ` · сегодня ${usage.user}/${usage.limitUser}` : ""}
+                </div>
+                <p className="chat-sub">
+                  <span>{headerSub}</span>
+                  {usage && (
+                    <span className="usage-pill">
+                      сегодня {usage.user}/{usage.limitUser}
+                    </span>
+                  )}
                 </p>
               </div>
-              <div className="model-controls">
+
+              <div className="chat-head-actions">
+                {selectedBot && (
+                  <div className="head-pill model-pill">
+                    <ModelSelect
+                      value={selectedBot.modelId}
+                      models={models.length ? models : [{ id: selectedBot.modelId, displayName: selectedBot.modelId }]}
+                      ariaLabel="Модель"
+                      geminiLane={geminiLane}
+                      onChange={(modelId) => {
+                        setBots((prev) =>
+                          prev.map((b) => (b.id === selectedBot.id ? { ...b, modelId } : b)),
+                        );
+                        void api.updateBot(selectedBot.id, { modelId }).then((r) => {
+                          setBots((prev) => prev.map((b) => (b.id === r.bot.id ? r.bot : b)));
+                        });
+                      }}
+                    />
+                    <span
+                      className={`lane-chip${
+                        shortLaneLabel(selectedBot.modelId, selectedBot.provider, geminiLane) === "Gemini API"
+                          ? " warn"
+                          : ""
+                      }`}
+                      title={tokenLaneLabel(selectedBot.modelId, selectedBot.provider, geminiLane)}
+                    >
+                      {shortLaneLabel(selectedBot.modelId, selectedBot.provider, geminiLane)}
+                    </span>
+                    {modelSupportsFast(models, selectedBot.modelId) && (
+                      <label className="fast-toggle" title="Режим Fast">
+                        <input
+                          type="checkbox"
+                          checked={selectedBot.fast}
+                          onChange={(e) => {
+                            const fast = e.target.checked;
+                            setBots((prev) =>
+                              prev.map((b) => (b.id === selectedBot.id ? { ...b, fast } : b)),
+                            );
+                            void api.updateBot(selectedBot.id, { fast }).then((r) => {
+                              setBots((prev) => prev.map((b) => (b.id === r.bot.id ? r.bot : b)));
+                            });
+                          }}
+                        />
+                        <span>Fast</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+
                 {(chats.open || chats.archived.length > 0) && (
-                  <label className="muted">
-                    Переписка{" "}
+                  <div className="head-pill chats-pill">
                     <select
                       value={chats.open?.id ?? ""}
+                      aria-label="Переписка"
                       onChange={(e) => {
                         const id = e.target.value;
                         void action.run("openchat", "Открываю чат…", async () => {
@@ -603,8 +711,9 @@ export function App() {
                         </option>
                       ))}
                     </select>
-                  </label>
+                  </div>
                 )}
+
                 {chats.open && (
                   <div className="reply-style" role="group" aria-label="Длина ответа в этом чате">
                     <button
@@ -635,10 +744,19 @@ export function App() {
                     </button>
                   </div>
                 )}
-                {selectedBot && (
-                  <>
+
+                <div className="head-actions-btns">
+                  {selectedBot && (
                     <button
-                      className="danger"
+                      className={
+                        running.includes(selectedBot.id) ||
+                        (statusOf(selectedBot.id) !== undefined &&
+                          statusOf(selectedBot.id) !== "ready" &&
+                          statusOf(selectedBot.id) !== "stopped")
+                          ? "danger pulse-stop"
+                          : "ghost"
+                      }
+                      title="Остановить прогон бота"
                       onClick={() =>
                         void action.run("stop", "Stop…", async () => {
                           await api.stopBot(selectedBot.id);
@@ -648,22 +766,29 @@ export function App() {
                     >
                       Stop
                     </button>
+                  )}
+
+                  <button
+                    className="ghost"
+                    title="Архивирует текущую переписку. Сообщения не удаляются — старые чаты в списке «Переписка»."
+                    onClick={() =>
+                      void action.run("newchat", "Новый чат…", async () => {
+                        const sel: Selection = selectedBot
+                          ? { kind: "bot", id: selectedBot.id }
+                          : { kind: "group", id: selectedGroup!.id };
+                        await api.newChat(sel.kind, sel.id);
+                        await Promise.all([refreshChats(sel), refreshMessages(sel)]);
+                        return "Новый чат";
+                      })
+                    }
+                  >
+                    + Чат
+                  </button>
+
+                  {selectedBot && (
                     <button
-                      className="ghost"
-                      title="Архивирует текущую переписку. Сообщения не удаляются — старые чаты в списке «Переписка»."
-                      onClick={() =>
-                        void action.run("newchat", "Новый чат…", async () => {
-                          await api.newChat("bot", selectedBot.id);
-                          const sel = { kind: "bot" as const, id: selectedBot.id };
-                          await Promise.all([refreshChats(sel), refreshMessages(sel)]);
-                          return "Новый чат";
-                        })
-                      }
-                    >
-                      Новый чат
-                    </button>
-                    <button
-                      className="ghost"
+                      className="ghost delete-icon-btn"
+                      title={`Удалить бота ${selectedBot.name}`}
                       onClick={() => {
                         if (!confirm(`Удалить бота ${selectedBot.name}?`)) return;
                         void api.deleteBot(selectedBot.id).then(() => {
@@ -673,72 +798,42 @@ export function App() {
                         });
                       }}
                     >
-                      Удалить
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                        <path d="M2.5 4.5h11M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M6 7.5v5M10 7.5v5M3.5 4.5l.8 9.2A1.5 1.5 0 0 0 5.8 15h4.4a1.5 1.5 0 0 0 1.5-1.3l.8-9.2" />
+                      </svg>
                     </button>
-                  </>
-                )}
-                {selectedGroup && (
-                  <button
-                    className="ghost"
-                    title="Архивирует текущую переписку. Сообщения не удаляются — старые чаты в списке «Переписка»."
-                    onClick={() =>
-                      void action.run("newchat", "Новый чат…", async () => {
-                        await api.newChat("group", selectedGroup.id);
-                        const sel = { kind: "group" as const, id: selectedGroup.id };
-                        await Promise.all([refreshChats(sel), refreshMessages(sel)]);
-                        return "Новый чат";
-                      })
-                    }
-                  >
-                    Новый чат
-                  </button>
-                )}
-                {selectedBot && (
-                  <>
-                    <label className="muted">
-                      Модель{" "}
-                      <select
-                        value={selectedBot.modelId}
-                        onChange={(e) => {
-                          const modelId = e.target.value;
-                          setBots((prev) =>
-                            prev.map((b) => (b.id === selectedBot.id ? { ...b, modelId } : b)),
-                          );
-                          void api.updateBot(selectedBot.id, { modelId }).then((r) => {
-                            setBots((prev) => prev.map((b) => (b.id === r.bot.id ? r.bot : b)));
+                  )}
+
+                  {selectedGroup && (
+                    <>
+                      <button
+                        className="ghost"
+                        title="Название и состав группы"
+                        onClick={() => setGroupEditor(selectedGroup)}
+                      >
+                        Состав
+                      </button>
+                      <button
+                        className="ghost delete-icon-btn"
+                        title={`Удалить групповой чат «${selectedGroup.name}»`}
+                        onClick={() => {
+                          if (!confirm(`Удалить групповой чат «${selectedGroup.name}»?`)) return;
+                          void api.deleteGroup(selectedGroup.id).then(() => {
+                            notify("ok", "Групповой чат удалён");
+                            setGroups((prev) => prev.filter((g) => g.id !== selectedGroup.id));
+                            if (selection?.kind === "group" && selection.id === selectedGroup.id) {
+                              setSelection(bots[0] ? { kind: "bot", id: bots[0].id } : undefined);
+                            }
                           });
                         }}
                       >
-                        {(models.length
-                          ? models
-                          : [{ id: selectedBot.modelId, displayName: selectedBot.modelId }]
-                        ).map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.displayName}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {modelSupportsFast(models, selectedBot.modelId) && (
-                      <label className="fast-toggle">
-                        <input
-                          type="checkbox"
-                          checked={selectedBot.fast}
-                          onChange={(e) => {
-                            const fast = e.target.checked;
-                            setBots((prev) =>
-                              prev.map((b) => (b.id === selectedBot.id ? { ...b, fast } : b)),
-                            );
-                            void api.updateBot(selectedBot.id, { fast }).then((r) => {
-                              setBots((prev) => prev.map((b) => (b.id === r.bot.id ? r.bot : b)));
-                            });
-                          }}
-                        />
-                        Fast
-                      </label>
-                    )}
-                  </>
-                )}
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+                          <path d="M2.5 4.5h11M5.5 4.5V3a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M6 7.5v5M10 7.5v5M3.5 4.5l.8 9.2A1.5 1.5 0 0 0 5.8 15h4.4a1.5 1.5 0 0 0 1.5-1.3l.8-9.2" />
+                        </svg>
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             </header>
             {!settings?.hasApiKey && (
@@ -1068,6 +1163,7 @@ export function App() {
           settings={settings}
           models={models}
           cursor={cursor}
+          geminiLane={geminiLane}
           onClose={() => setSettingsOpen(false)}
           onSave={setSettings}
           onCursor={setCursor}
@@ -1078,6 +1174,7 @@ export function App() {
           bot={editingBot}
           models={models}
           defaultModel={settings?.defaultModel || "composer-2.5"}
+          geminiLane={geminiLane}
           onClose={() => {
             setNewOpen(false);
             setEditingBot(undefined);
@@ -1093,14 +1190,26 @@ export function App() {
           }}
         />
       )}
-      {groupOpen && (
-        <NewGroupModal
+      {groupEditor && (
+        <GroupEditorModal
+          key={groupEditor === "new" ? "new" : groupEditor.id}
+          group={groupEditor === "new" ? undefined : groupEditor}
           bots={bots}
-          onClose={() => setGroupOpen(false)}
-          onCreated={(group) => {
-            setGroups((prev) => [...prev, group]);
+          onClose={() => setGroupEditor(undefined)}
+          onSaved={(group) => {
+            setGroups((prev) => {
+              const exists = prev.some((g) => g.id === group.id);
+              return exists ? prev.map((g) => (g.id === group.id ? group : g)) : [...prev, group];
+            });
             setSelection({ kind: "group", id: group.id });
-            setGroupOpen(false);
+            setGroupEditor(undefined);
+          }}
+          onDeleted={(id) => {
+            setGroups((prev) => prev.filter((g) => g.id !== id));
+            if (selection?.kind === "group" && selection.id === id) {
+              setSelection(bots[0] ? { kind: "bot", id: bots[0].id } : undefined);
+            }
+            setGroupEditor(undefined);
           }}
         />
       )}
@@ -1136,73 +1245,5 @@ function AuditPanel() {
         </p>
       ))}
     </section>
-  );
-}
-
-function NewGroupModal({
-  bots,
-  onClose,
-  onCreated,
-}: {
-  bots: Bot[];
-  onClose: () => void;
-  onCreated: (group: Group) => void;
-}) {
-  const [name, setName] = useState("");
-  const [ids, setIds] = useState<string[]>([]);
-  const [error, setError] = useState("");
-
-  return (
-    <div className="modal-back" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Групповой чат</h2>
-        <p className="muted">
-          Несколько ботов в одном чате. Сообщение пользователя получает координатор, если он в
-          составе, иначе первый участник — и дальше они передают работу друг другу.
-        </p>
-        <div className="field">
-          <label>Название</label>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Операции" />
-        </div>
-        <div className="field">
-          <label>Участники (минимум двое)</label>
-          {bots.map((bot) => (
-            <label key={bot.id} className="check">
-              <input
-                type="checkbox"
-                checked={ids.includes(bot.id)}
-                onChange={(e) =>
-                  setIds((prev) =>
-                    e.target.checked ? [...prev, bot.id] : prev.filter((id) => id !== bot.id),
-                  )
-                }
-              />
-              {bot.name} · {ROLE_LABEL[bot.role]}
-            </label>
-          ))}
-        </div>
-        {error && <p className="muted">{error}</p>}
-        <div className="row">
-          <button
-            className="primary"
-            onClick={() => {
-              setError("");
-              void api
-                .createGroup({ name, memberIds: ids })
-                .then((r) => {
-                  notify("ok", `Группа «${r.group.name}» создана`);
-                  onCreated(r.group);
-                })
-                .catch((err: Error) => setError(err.message));
-            }}
-          >
-            Создать
-          </button>
-          <button className="ghost" onClick={onClose}>
-            Отмена
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }

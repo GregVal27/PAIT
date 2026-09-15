@@ -105,6 +105,8 @@ export function pruneGroupsForBot(botId: string): void {
 export function deleteGroup(id: string): boolean {
   db.prepare("DELETE FROM group_members WHERE group_id = ?").run(id);
   db.prepare("DELETE FROM messages WHERE group_id = ?").run(id);
+  db.prepare("DELETE FROM conversations WHERE group_id = ?").run(id);
+  db.prepare("DELETE FROM tasks WHERE group_id = ?").run(id);
   db.prepare("DELETE FROM routines WHERE owner_kind = 'group' AND owner_id = ?").run(id);
   const res = db.prepare("DELETE FROM groups WHERE id = ?").run(id);
   return Number(res.changes) > 0;

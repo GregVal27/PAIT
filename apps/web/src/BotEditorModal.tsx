@@ -2,18 +2,21 @@ import { useState } from "react";
 import { api } from "./api";
 import { notify } from "./feedback";
 import { DEFAULT_INSTRUCTIONS, ROLE_INFO, ROLE_TITLE, modelSupportsFast } from "./roles";
+import { ModelSelect, type GeminiLane } from "./ModelSelect";
 import type { Bot, BotRole, ModelInfo } from "./types";
 
 export function BotEditorModal({
   bot,
   models,
   defaultModel,
+  geminiLane = "api",
   onClose,
   onSaved,
 }: {
   bot?: Bot;
   models: ModelInfo[];
   defaultModel: string;
+  geminiLane?: GeminiLane;
   onClose: () => void;
   onSaved: (bot: Bot) => void;
 }) {
@@ -22,6 +25,7 @@ export function BotEditorModal({
   const [title, setTitle] = useState(bot?.title ?? ROLE_TITLE.operator);
   const [role, setRole] = useState<BotRole>(bot?.role ?? "operator");
   const [description, setDescription] = useState(bot?.description ?? DEFAULT_INSTRUCTIONS.operator);
+  const [provider, setProvider] = useState(bot?.provider ?? "default");
   const [modelId, setModelId] = useState(bot?.modelId ?? defaultModel);
   const [fast, setFast] = useState(bot?.fast ?? false);
   const [busy, setBusy] = useState(false);
@@ -31,8 +35,13 @@ export function BotEditorModal({
     setDescription(DEFAULT_INSTRUCTIONS[next]);
   }
 
+  const availableModels = models.filter(
+    (m) => provider === "default" || !m.provider || m.provider === provider,
+  );
+  const displayModels = availableModels.length ? availableModels : models;
+
   return (
-    <div className="modal-back" onClick={onClose}>
+    <div className="modal-back">
       <div className="modal wide" onClick={(e) => e.stopPropagation()}>
         <h2>{editing ? `Настройки · ${bot?.name}` : "Новый бот"}</h2>
         <div className="field">
@@ -58,6 +67,8 @@ export function BotEditorModal({
             <option value="operator">operator — оператор</option>
             <option value="researcher">researcher — исследователь</option>
             <option value="coder">coder — кодер</option>
+            <option value="designer">designer — дизайнер</option>
+            <option value="critic">critic — критик-аналитик</option>
             <option value="general">general — универсальный</option>
           </select>
           <p className="role-help">{ROLE_INFO[role]}</p>
@@ -67,21 +78,46 @@ export function BotEditorModal({
             </button>
           )}
         </div>
+
         <div className="field">
-          <label>Модель</label>
-          <select value={modelId} onChange={(e) => setModelId(e.target.value)}>
-            {(models.length ? models : [{ id: defaultModel, displayName: defaultModel }]).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-              </option>
-            ))}
+          <label>AI Провайдер</label>
+          <select
+            value={provider}
+            onChange={(e) => {
+              const next = e.target.value;
+              setProvider(next);
+              const matching = models.filter((m) => next === "default" || !m.provider || m.provider === next);
+              if (matching.length && !matching.some((m) => m.id === modelId)) {
+                setModelId(matching[0].id);
+              }
+            }}
+          >
+            <option value="default">Авто (по выбранной модели — Mesh Network)</option>
+            <option value="cursor">Cursor Agent SDK (Composer / Grok)</option>
+            <option value="antigravity">Google Gemini / Antigravity</option>
+            <option value="cloudcode">CloudCode</option>
+            <option value="zcode">ZCode</option>
           </select>
         </div>
+
+        <div className="field">
+          <label>Модель</label>
+          <ModelSelect
+            value={modelId}
+            models={displayModels.length ? displayModels : [{ id: defaultModel, displayName: defaultModel }]}
+            onChange={setModelId}
+            geminiLane={geminiLane}
+          />
+          <p className="check-hint">
+            Группы в списке — куда списываются токены. GPT / Claude / Grok / Composer → Cursor.
+            Gemini → Antigravity IDE (Google AI Pro) или ключ AI Studio (часто Free tier).
+          </p>
+        </div>
+
         {modelSupportsFast(models, modelId) && (
           <label className="fast-toggle">
             <input type="checkbox" checked={fast} onChange={(e) => setFast(e.target.checked)} />
-            Fast — быстрее и дешевле, слабее рассуждение. По умолчанию выключен: Cursor иначе сам
-            берёт fast.
+            Fast — быстрее и дешевле, слабее рассуждение.
           </label>
         )}
         <div className="field">
@@ -94,7 +130,15 @@ export function BotEditorModal({
             disabled={busy || !name.trim()}
             onClick={() => {
               setBusy(true);
-              const payload = { name: name.trim(), title, role, description, modelId, fast };
+              const payload = {
+                name: name.trim(),
+                title,
+                role,
+                description,
+                modelId,
+                fast,
+                provider,
+              };
               const done = editing
                 ? api.updateBot(bot!.id, payload).then((r) => r.bot)
                 : api.createBot(payload).then((r) => r.bot);

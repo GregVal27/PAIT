@@ -5,7 +5,17 @@ import { seedBotsIfEmpty, listBots, getBot, createBot, updateBot, deleteBot, bot
 import { listBotMessages, listGroupMessages, toggleReaction, lastTranscript } from "./messages.ts";
 import { listRuns } from "./runs.ts";
 import { getSettings, publicSettings, updateSettings } from "./settings.ts";
-import { listModels, loginWithCursor, errorMessage, readStoredApiKey, verifyCursor } from "@pait/cursor-bridge";
+import {
+  listModels,
+  loginWithCursor,
+  errorMessage,
+  readStoredApiKey,
+  verifyCursor,
+  listProviders,
+  getProvider,
+  listAllModels,
+  invalidateAntigravityLsCache,
+} from "@pait/cursor-bridge";
 import { bus } from "./bus.ts";
 import { approvals, computer, listStoredApprovals } from "./context.ts";
 import { handleUserMessage, handleGroupMessage, disposeSessions, stopBot, dropBotSession } from "./runner.ts";
@@ -188,9 +198,16 @@ app.get("/api/settings", (_req, res) => {
   res.json(publicSettings());
 });
 
-app.put("/api/settings", (req, res) => {
+app.put("/api/settings", async (req, res) => {
   const body = req.body as {
     apiKey?: string;
+    activeProvider?: string;
+    antigravityApiKey?: string;
+    antigravityEndpoint?: string;
+    cloudcodeApiKey?: string;
+    cloudcodeEndpoint?: string;
+    zcodeApiKey?: string;
+    zcodeEndpoint?: string;
     defaultModel?: string;
     cloudRepoUrl?: string;
     cloudStartingRef?: string;
@@ -214,6 +231,13 @@ app.put("/api/settings", (req, res) => {
   };
   updateSettings({
     apiKey: body.apiKey,
+    activeProvider: body.activeProvider,
+    antigravityApiKey: body.antigravityApiKey,
+    antigravityEndpoint: body.antigravityEndpoint,
+    cloudcodeApiKey: body.cloudcodeApiKey,
+    cloudcodeEndpoint: body.cloudcodeEndpoint,
+    zcodeApiKey: body.zcodeApiKey,
+    zcodeEndpoint: body.zcodeEndpoint,
     defaultModel: body.defaultModel,
     cloudRepoUrl: body.cloudRepoUrl,
     cloudStartingRef: body.cloudStartingRef,
@@ -235,13 +259,77 @@ app.put("/api/settings", (req, res) => {
     quietHoursStart: body.quietHoursStart,
     quietHoursEnd: body.quietHoursEnd,
   });
+  await disposeSessions();
   const pub = publicSettings();
   bus.emitEvent({ type: "settings", settings: pub });
   res.json(pub);
 });
 
-app.get("/api/auth/status", async (_req, res) => {
-  res.json(await verifyCursor(getSettings().apiKey));
+app.get("/api/providers", async (req, res) => {
+  if (req.query.fresh === "1" || req.query.fresh === "true") {
+    invalidateAntigravityLsCache();
+  }
+  const settings = getSettings();
+  const providers = listProviders();
+  const results = await Promise.all(
+    providers.map(async (p) => {
+      let apiKey = "";
+      let endpoint = "";
+      if (p.id === "cursor") apiKey = settings.apiKey;
+      else if (p.id === "antigravity") {
+        apiKey = settings.antigravityApiKey;
+        endpoint = settings.antigravityEndpoint;
+      } else if (p.id === "cloudcode") {
+        apiKey = settings.cloudcodeApiKey;
+        endpoint = settings.cloudcodeEndpoint;
+      } else if (p.id === "zcode") {
+        apiKey = settings.zcodeApiKey;
+        endpoint = settings.zcodeEndpoint;
+      }
+      const status = await p.verify({ apiKey, endpoint }).catch((err) => ({
+        connected: false,
+        providerId: p.id,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+      const models = await p.listModels({ apiKey, endpoint }).catch(() => []);
+      return {
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        defaultModel: p.defaultModel,
+        hasFastMode: Boolean(p.hasFastMode),
+        status,
+        models,
+      };
+    }),
+  );
+  res.json({ providers: results, activeProvider: settings.activeProvider });
+});
+
+app.get("/api/auth/status", async (req, res) => {
+  const settings = getSettings();
+  const requestedProvider =
+    typeof req.query.provider === "string" ? req.query.provider : settings.activeProvider;
+  const provider = getProvider(requestedProvider);
+  let apiKey = "";
+  let endpoint = "";
+  if (provider.id === "cursor") apiKey = settings.apiKey;
+  else if (provider.id === "antigravity") {
+    apiKey = settings.antigravityApiKey;
+    endpoint = settings.antigravityEndpoint;
+  } else if (provider.id === "cloudcode") {
+    apiKey = settings.cloudcodeApiKey;
+    endpoint = settings.cloudcodeEndpoint;
+  } else if (provider.id === "zcode") {
+    apiKey = settings.zcodeApiKey;
+    endpoint = settings.zcodeEndpoint;
+  }
+  const status = await provider.verify({ apiKey, endpoint }).catch((err) => ({
+    connected: false,
+    providerId: provider.id,
+    error: err instanceof Error ? err.message : String(err),
+  }));
+  res.json(status);
 });
 
 app.post("/api/auth/login", async (_req, res) => {
@@ -258,9 +346,28 @@ app.post("/api/auth/login", async (_req, res) => {
   }
 });
 
-app.get("/api/models", async (_req, res) => {
-  const { apiKey } = getSettings();
-  const models = await listModels(apiKey);
+app.get("/api/models", async (req, res) => {
+  const settings = getSettings();
+  const requestedProvider =
+    typeof req.query.provider === "string" ? req.query.provider : undefined;
+  if (requestedProvider) {
+    const provider = getProvider(requestedProvider);
+    let apiKey = settings.apiKey;
+    let endpoint = "";
+    if (provider.id === "antigravity") {
+      apiKey = settings.antigravityApiKey;
+      endpoint = settings.antigravityEndpoint;
+    }
+    const models = await provider.listModels({ apiKey, endpoint });
+    res.json({ models });
+    return;
+  }
+  const models = await listAllModels({
+    cursor: { apiKey: settings.apiKey },
+    antigravity: { apiKey: settings.antigravityApiKey, endpoint: settings.antigravityEndpoint },
+    cloudcode: { apiKey: settings.cloudcodeApiKey, endpoint: settings.cloudcodeEndpoint },
+    zcode: { apiKey: settings.zcodeApiKey, endpoint: settings.zcodeEndpoint },
+  });
   res.json({ models });
 });
 
@@ -276,6 +383,7 @@ app.post("/api/bots", (req, res) => {
     role?: BotRole;
     modelId?: string;
     fast?: boolean;
+    provider?: string;
   };
   if (!body.name || !body.title || !body.role) {
     res.status(400).json({ error: "name, title, and role are required" });
@@ -288,6 +396,7 @@ app.post("/api/bots", (req, res) => {
     role: body.role,
     modelId: body.modelId,
     fast: body.fast === true,
+    provider: body.provider,
   });
   bus.emitEvent({ type: "bots", bots: listBots() });
   res.status(201).json({ bot });
@@ -301,6 +410,7 @@ app.patch("/api/bots/:id", (req, res) => {
     modelId: string;
     role: BotRole;
     fast: boolean;
+    provider: string;
     cursorAgentId: string | null;
   }>;
   const bot = updateBot(req.params.id, {
@@ -310,6 +420,7 @@ app.patch("/api/bots/:id", (req, res) => {
     modelId: body.modelId,
     role: body.role,
     fast: body.fast,
+    provider: body.provider,
     cursorAgentId: body.cursorAgentId,
   });
   if (!bot) {

@@ -1,4 +1,4 @@
-export type BotRole = "coordinator" | "operator" | "researcher" | "coder" | "general";
+export type BotRole = "coordinator" | "operator" | "researcher" | "coder" | "designer" | "critic" | "general";
 
 export type Bot = {
   id: string;
@@ -8,6 +8,7 @@ export type Bot = {
   modelId: string;
   role: BotRole;
   fast: boolean;
+  provider?: string;
   cursorAgentId: string | null;
   ownerId: string | null;
   createdAt: number;
@@ -30,6 +31,7 @@ export type ChatMessage = {
 export type RunRecord = {
   id: string;
   botId: string;
+  provider?: string | null;
   cursorRunId: string | null;
   cursorAgentId: string | null;
   status: string;
@@ -42,6 +44,13 @@ export type ApprovalPreset = "trust" | "strict";
 
 export type AppSettings = {
   apiKey: string;
+  activeProvider: string;
+  antigravityApiKey: string;
+  antigravityEndpoint: string;
+  cloudcodeApiKey: string;
+  cloudcodeEndpoint: string;
+  zcodeApiKey: string;
+  zcodeEndpoint: string;
   defaultModel: string;
   cloudRepoUrl: string;
   cloudStartingRef: string;
@@ -67,6 +76,12 @@ export type AppSettings = {
 export type PublicSettings = {
   hasApiKey: boolean;
   apiKeyPreview: string;
+  activeProvider: string;
+  hasAntigravityKey: boolean;
+  antigravityKeyPreview: string;
+  antigravityEndpoint: string;
+  hasCloudCodeKey: boolean;
+  hasZCodeKey: boolean;
   defaultModel: string;
   cloudRepoUrl: string;
   cloudStartingRef: string;
@@ -92,9 +107,12 @@ export type PublicSettings = {
 
 export type CursorStatus = {
   connected: boolean;
+  providerId?: string;
   email?: string;
   name?: string;
   error?: string;
+  details?: string;
+  route?: string;
 };
 
 export type ActivityStatus =

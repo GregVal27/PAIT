@@ -1,4 +1,4 @@
-export type BotRole = "coordinator" | "operator" | "researcher" | "coder" | "general";
+export type BotRole = "coordinator" | "operator" | "researcher" | "coder" | "designer" | "critic" | "general";
 
 export type Bot = {
   id: string;
@@ -8,6 +8,7 @@ export type Bot = {
   modelId: string;
   role: BotRole;
   fast: boolean;
+  provider?: string;
   cursorAgentId: string | null;
   ownerId?: string | null;
 };
@@ -50,6 +51,12 @@ export type ApprovalPreset = "trust" | "strict";
 export type PublicSettings = {
   hasApiKey: boolean;
   apiKeyPreview: string;
+  activeProvider: string;
+  hasAntigravityKey: boolean;
+  antigravityKeyPreview: string;
+  antigravityEndpoint: string;
+  hasCloudCodeKey: boolean;
+  hasZCodeKey: boolean;
   defaultModel: string;
   cloudRepoUrl: string;
   cloudStartingRef: string;
@@ -75,20 +82,34 @@ export type PublicSettings = {
 
 export type CursorStatus = {
   connected: boolean;
+  providerId?: string;
   email?: string;
   name?: string;
   keyName?: string;
   error?: string;
+  details?: string;
+  route?: string;
 };
 
 export type ModelInfo = {
   id: string;
   displayName: string;
+  provider?: string;
   parameters?: Array<{
     id: string;
     displayName?: string;
     values: Array<{ value: string; displayName?: string }>;
   }>;
+};
+
+export type ProviderInfo = {
+  id: string;
+  name: string;
+  description: string;
+  defaultModel: string;
+  hasFastMode: boolean;
+  status?: CursorStatus;
+  models: ModelInfo[];
 };
 
 export type Approval = {
